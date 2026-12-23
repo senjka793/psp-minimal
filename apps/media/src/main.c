@@ -215,8 +215,8 @@ static unsigned char mp3_pcm[16 * 1152] __attribute__((aligned(64)));
 static int mp3_fill(int fd, int handle)
 {
     unsigned char *dst;
-    int towrite;
-    int pos;
+    SceInt32 towrite;
+    SceInt32 pos;
     if (sceMp3GetInfoToAddStreamData(handle, &dst, &towrite, &pos) < 0)
         return 0;
     sceIoLseek32(fd, pos, PSP_SEEK_SET);
@@ -327,7 +327,7 @@ static void play_mp3(const char *path)
 static unsigned int __attribute__((aligned(64))) vid_fb[512 * 272];
 static int mpeg_fd = -1;
 
-static int mpeg_ring_cb(void *data, int packets, void *param)
+static SceInt32 mpeg_ring_cb(void *data, SceInt32 packets, void *param)
 {
     (void)param;
     if (mpeg_fd < 0)
@@ -380,7 +380,7 @@ static void play_mp4(const char *path)
         u8 hdr[0x10000];
         sceIoLseek(mpeg_fd, 0, PSP_SEEK_SET);
         int n = sceIoRead(mpeg_fd, hdr, sizeof(hdr));
-        int offset = 0, stream_size = 0;
+        SceInt32 offset = 0, stream_size = 0;
         if (n <= 0 || sceMpegQueryStreamOffset(&mpeg, hdr, &offset) < 0 ||
             sceMpegQueryStreamSize(hdr, &stream_size) < 0) {
             res = 2;
@@ -401,7 +401,7 @@ static void play_mp4(const char *path)
         sceMpegAvcDecodeMode(&mpeg, &mode);
         memset(vid_fb, 0, sizeof(vid_fb));
         sceDisplaySetFrameBuf(vid_fb, 512, PSP_DISPLAY_PIXEL_FORMAT_8888, PSP_DISPLAY_SETBUF_IMMEDIATE);
-        int init = 0;
+        SceInt32 init = 0;
         paused = 0;
         for (;;) {
             PmInput in;
