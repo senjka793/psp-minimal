@@ -11,7 +11,7 @@ CFLAGS = -Os -G0 -Wall -Wextra -Wno-unused-parameter -fno-builtin -fno-pic -mno-
 ASFLAGS = $(CFLAGS)
 LDFLAGS = -nostartfiles
 LIBS = -lpspsystemctrl_kernel -lpspsysmem_kernel_660 -lpspmodulemgr_kernel_660 -lpsploadcore_kernel_660 \
-       -lpspctrl_driver -lpspdisplay_driver -lpsppower_driver -lpsprtc_driver -lpspimpose_driver
+       -lpspctrl_driver -lpspdisplay_driver -lpsppower_driver -lpsprtc_driver
 
 PSPSDK = $(shell psp-config --pspsdk-path)
 include $(PSPSDK)/lib/build_prx.mak
