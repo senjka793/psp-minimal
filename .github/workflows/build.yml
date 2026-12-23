@@ -1,0 +1,51 @@
+# Build PSP Minimal on GitHub Actions (no Docker, WSL or Linux on your PC).
+# Runs in the pspdev/pspdev container, adds psp-cfw-sdk (ARK libraries),
+# builds common + 8 apps + plugin, downloads the ARK-5 core, packs dist/PSPMinimal.
+# Result: artifact "PSPMinimal" on the run page.
+name: Build PSP Minimal
+
+on:
+  push:
+    branches: [main, master]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    container:
+      image: pspdev/pspdev:latest
+    steps:
+      - name: Install tools
+        run: apk add --no-cache bash git zip curl unzip sudo make
+
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Install psp-cfw-sdk (ARK headers and libraries)
+        run: |
+          curl -fL --retry 2 -o psp-cfw-sdk.zip \
+            "https://github.com/pspdev/psp-cfw-sdk/releases/download/latest/psp-cfw-sdk.zip"
+          sudo unzip -o -q psp-cfw-sdk.zip -d /
+          test -f "$(psp-config --pspsdk-path)/include/systemctrl.h" \
+            || (echo "ERROR: systemctrl.h not found after psp-cfw-sdk install" && exit 1)
+
+      - name: Build common, apps and plugin
+        run: make -j"$(nproc)"
+
+      - name: Download ARK-5 core
+        run: bash scripts/fetch-core.sh
+
+      - name: Pack memory stick folder and zip
+        run: bash scripts/package.sh
+
+      - name: Upload artifacts
+        uses: actions/upload-artifact@v4
+        with:
+          name: PSPMinimal
+          path: |
+            dist/PSPMinimal/
+            dist/PSPMinimal-*.zip
+          if-no-files-found: error

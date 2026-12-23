@@ -1,0 +1,4 @@
+# PSP Minimal plugin list (ARK-5 format: runlevel, path, on|off)
+# Backup copy kept in /RECOVERY. If the plugin list breaks the start: copy this
+# file to ms0:/SEPLUGINS/PLUGINS.TXT.
+game, ms0:/SEPLUGINS/pspmin_menu.prx, on

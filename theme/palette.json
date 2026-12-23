@@ -1,0 +1,19 @@
+{
+  "name": "PSP Minimal",
+  "style": "dark, flat, no animation, cyan accent",
+  "colors": {
+    "bg": [14, 17, 22],
+    "panel": [24, 30, 39],
+    "panel_alt": [34, 44, 57],
+    "accent": [0, 176, 255],
+    "text": [232, 238, 244],
+    "text_dim": [120, 132, 146],
+    "good": [70, 214, 140],
+    "warn": [255, 96, 96]
+  },
+  "ctf": {
+    "status": "not built in this version",
+    "target": "6.61",
+    "install": "ms0:/PSP/THEME/pspminimal.ctf via CXMB"
+  }
+}

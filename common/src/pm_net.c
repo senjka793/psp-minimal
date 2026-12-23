@@ -1,0 +1,149 @@
+/* Network sockets for PSP Minimal: thin layer over sceNetInet.
+ * Host tests replace the sceNet* functions with BSD/Winsock stubs. */
+#include <string.h>
+#include <pspkernel.h>
+#include <psputility.h>
+#include <psputility_netmodules.h>
+#include <pspnet.h>
+#include <pspnet_inet.h>
+#include <pspnet_apctl.h>
+#include <pspnet_resolver.h>
+#include <sys/socket.h>
+#include <netinet/in.h>
+#include <arpa/inet.h>
+#include "pspmin.h"
+
+static int net_inited;
+
+int pm_net_init(void)
+{
+    if (net_inited)
+        return 0;
+    sceUtilityLoadNetModule(PSP_NET_MODULE_COMMON);
+    sceUtilityLoadNetModule(PSP_NET_MODULE_INET);
+    if (sceNetInit(128 * 1024, 42, 4, 42, 4) < 0)
+        return -1;
+    sceNetInetInit();
+    sceNetApctlInit(0x8000, 48);
+    sceNetResolverInit();
+    net_inited = 1;
+    return 0;
+}
+
+int pm_net_connect(void)
+{
+    if (sceNetApctlConnect(1) < 0)
+        return -1;
+    for (int i = 0; i < 400; i++) {
+        int st = 0;
+        if (sceNetApctlGetState(&st) == 0 && st == 4)
+            return 0;
+        sceKernelDelayThread(100 * 1000);
+    }
+    return -1;
+}
+
+int pm_sock_connect(const char *host, int port)
+{
+    int rid = -1;
+    char rbuf[1024];
+    struct in_addr addr;
+    if (sceNetResolverCreate(&rid, rbuf, sizeof(rbuf)) < 0)
+        return -1;
+    int rr = sceNetResolverStartNtoA(rid, host, &addr, 5, 2);
+    sceNetResolverDelete(rid);
+    if (rr < 0)
+        return -1;
+
+    int s = sceNetInetSocket(AF_INET, SOCK_STREAM, 0);
+    if (s < 0)
+        return -1;
+    struct sockaddr_in sa;
+    memset(&sa, 0, sizeof(sa));
+    sa.sin_family = AF_INET;
+    sa.sin_port = htons((unsigned short)port);
+    sa.sin_addr = addr;
+    if (sceNetInetConnect(s, (struct sockaddr *)&sa, sizeof(sa)) < 0) {
+        sceNetInetClose(s);
+        return -1;
+    }
+    return s;
+}
+
+int pm_sock_listen(int port)
+{
+    int s = sceNetInetSocket(AF_INET, SOCK_STREAM, 0);
+    if (s < 0)
+        return -1;
+    int one = 1;
+    sceNetInetSetsockopt(s, SOL_SOCKET, SO_REUSEADDR, &one, sizeof(one));
+    struct sockaddr_in sa;
+    memset(&sa, 0, sizeof(sa));
+    sa.sin_family = AF_INET;
+    sa.sin_port = htons((unsigned short)port);
+    sa.sin_addr.s_addr = htonl(INADDR_ANY);
+    if (sceNetInetBind(s, (struct sockaddr *)&sa, sizeof(sa)) < 0 ||
+        sceNetInetListen(s, 4) < 0) {
+        sceNetInetClose(s);
+        return -1;
+    }
+    return s;
+}
+
+int pm_sock_accept_to(int listen_sock, int timeout_ms)
+{
+    SceNetInetPollfd pfd;
+    pfd.fd = listen_sock;
+    pfd.events = SCE_NET_INET_POLLIN;
+    pfd.revents = 0;
+    int r = sceNetInetPoll(&pfd, 1, timeout_ms);
+    if (r <= 0)
+        return -1;
+    return sceNetInetAccept(listen_sock, NULL, NULL);
+}
+
+void pm_sock_close(int s)
+{
+    if (s >= 0)
+        sceNetInetClose(s);
+}
+
+int pm_sock_send(int s, const void *buf, int len)
+{
+    const char *p = (const char *)buf;
+    int off = 0;
+    while (off < len) {
+        int n = (int)sceNetInetSend(s, p + off, (size_t)(len - off), 0);
+        if (n <= 0)
+            return -1;
+        off += n;
+    }
+    return 0;
+}
+
+int pm_sock_recv(int s, void *buf, int max, int timeout_ms)
+{
+    SceNetInetPollfd pfd;
+    pfd.fd = s;
+    pfd.events = SCE_NET_INET_POLLIN;
+    pfd.revents = 0;
+    int r = sceNetInetPoll(&pfd, 1, timeout_ms);
+    if (r == 0)
+        return 0;
+    if (r < 0)
+        return -1;
+    int n = (int)sceNetInetRecv(s, buf, (size_t)max, 0);
+    if (n <= 0)
+        return -1;
+    return n;
+}
+
+int pm_sock_local_port(int s)
+{
+    struct sockaddr_in sa;
+    socklen_t len = sizeof(sa);
+    memset(&sa, 0, sizeof(sa));
+    if (sceNetInetGetsockname(s, (struct sockaddr *)&sa, &len) < 0)
+        return -1;
+    return (int)ntohs(sa.sin_port);
+}

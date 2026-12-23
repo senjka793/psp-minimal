@@ -1,0 +1,7 @@
+# Pinned third-party core (TZ 3.1: ARK-5 is used without changes to its critical modules).
+# The ARK-5 full package adds DC10 recovery, the overclock stress tester and the Custom Launcher.
+# Source of the values: ARK-5 community notes (FasterARK release TimeMachine-R1, 2026-11-20).
+# Re-check the SHA-256 on GitHub before the first release build.
+FASTERARK_TAG=TimeMachine-R1
+FASTERARK_ASSET=FasterARK_psp_full.zip
+FASTERARK_SHA256=79140051664f649263903b118591fb79a2ecd2ba0c4b5f35ac92e263741e9aee

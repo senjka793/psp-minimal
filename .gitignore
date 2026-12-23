@@ -1,0 +1,11 @@
+# Build outputs (built on GitHub Actions, see .github/workflows/build.yml)
+dist/
+*.o
+*.a
+*.elf
+EBOOT.PBP
+*.prx
+
+# Local tool folders (not part of the project)
+.freebuff/
+.cloud-attachments/

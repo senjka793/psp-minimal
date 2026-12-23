@@ -1,0 +1,21 @@
+{
+  "version": 1,
+  "items": [
+    {
+      "name": "Example Game",
+      "file": "Example Game.iso",
+      "url": "Example%20Game.iso",
+      "size": 1234567890,
+      "sha256": "0000000000000000000000000000000000000000000000000000000000000000",
+      "target": "iso"
+    },
+    {
+      "name": "Demo Homebrew",
+      "file": "demo-homebrew.zip",
+      "url": "demo-homebrew.zip",
+      "size": 1234567,
+      "sha256": "1111111111111111111111111111111111111111111111111111111111111111",
+      "target": "zip-game"
+    }
+  ]
+}
