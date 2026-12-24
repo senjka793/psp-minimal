@@ -32,6 +32,7 @@ typedef struct {
 
 static Entry ent[MAX_ENT];
 static int nent;
+static int dir_err;   /* 0 or the error code of the last sceIoDopen */
 static int sel, top;
 static char cur[256] = "ms0:/";
 static char message[160];
@@ -97,9 +98,11 @@ static void load_dir(const char *path)
     top = 0;
     SceUID d = sceIoDopen(path);
     if (d < 0) {
+        dir_err = (int)d;
         log_msg("dir: dopen failed (%d)", (int)d);
         return;
     }
+    dir_err = 0;
     log_msg("dir: dopen ok");
     SceIoDirent de;
     while (nent < MAX_ENT && sceIoDread(d, &de) > 0) {
@@ -325,6 +328,11 @@ int main(int argc, char *argv[])
     log_msg("main: mkdir ISO -> %d", mk);
     load_dir(cur);
     log_msg("main: first load_dir ok");
+    if (dir_err) {
+        char em[64];
+        snprintf(em, sizeof(em), pm_t("ОШИБКА ОТКРЫТИЯ ПАПКИ: %d", "FOLDER OPEN ERROR: %d"), dir_err);
+        show_msg(em, COL_WARN);
+    }
 
     for (;;) {
         PmInput in;

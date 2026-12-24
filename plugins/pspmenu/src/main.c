@@ -960,6 +960,14 @@ static int main_thread(SceSize args, void *argp)
     (void)args; (void)argp;
     sceKernelDelayThread(800000);   /* let the game start */
 
+    /* PSP Minimal's own apps are not games: leave the PS button to the system
+     * there (no panel, no HOME popup change). */
+    {
+        char *fn = sceKernelInitFileName();
+        if (fn && k_has_ci(fn, "pspmin"))
+            return 0;
+    }
+
     cfg_load();
     {
         char lg[8];

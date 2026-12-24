@@ -33,7 +33,7 @@ static int state = ST_LIST;
 static int sel = 3;
 static int confirm_yes;
 static int target_freq;
-static unsigned int stress_t0, stress_iters, stress_secs;
+static unsigned int stress_t0, stress_iters, stress_next_draw;
 static unsigned int stress_checksum = 0x12345678u;
 static char done_msg[120];
 static int stress_ok;
@@ -73,7 +73,7 @@ static void draw(void)
             int y = 70 + i * 22;
             if (i == sel)
                 pm_gfx_rect(6, y - 4, PM_W - 12, 20, COL_PANEL2);
-            snprintf(b, sizeof(b), "%d МГц", FREQS[i]);
+            snprintf(b, sizeof(b), pm_t("%d МГц", "%d MHz"), FREQS[i]);
             pm_gfx_text(18, y, b, i == sel ? COL_TEXT : COL_DIM);
             if (FREQS[i] > SAFE_MAX)
                 pm_gfx_text_right(468, y, pm_t("ЭКСПЕРИМЕНТАЛЬНЫЙ", "EXPERIMENTAL"), COL_WARN);
@@ -93,7 +93,7 @@ static void draw(void)
     } else if (state == ST_STRESS) {
         unsigned int el = (now_ms() - stress_t0) / 1000;
         pm_gfx_text(10, 34, pm_t("СТРЕСС-ТЕСТ", "STRESS TEST"), COL_ACCENT);
-        snprintf(b, sizeof(b), "%d МГц", cur);
+        snprintf(b, sizeof(b), pm_t("%d МГц", "%d MHz"), cur);
         pm_gfx_text(14, 70, b, COL_TEXT);
         snprintf(b, sizeof(b), pm_t("ВРЕМЯ: %u / 30 С", "TIME: %u / 30 S"), el);
         pm_gfx_text(14, 92, b, COL_TEXT);
@@ -146,8 +146,8 @@ int main(int argc, char *argv[])
                 if (f > SAFE_MAX) f = SAFE_MAX;
                 apply(f);
                 stress_t0 = now_ms();
+                stress_next_draw = stress_t0;
                 stress_iters = 0;
-                stress_secs = 0;
                 stress_checksum = 0x12345678u;
                 state = ST_STRESS;
             }
@@ -167,19 +167,23 @@ int main(int argc, char *argv[])
                 state = ST_DONE;
             }
         } else if (state == ST_STRESS) {
-            /* busy work: keeps the CPU loaded and checks the result */
-            for (int i = 0; i < 20000; i++) {
-                stress_checksum = stress_checksum * 1664525u + 1013904223u;
-            }
-            stress_iters++;
-            unsigned int el = (now_ms() - stress_t0) / 1000;
-            if (el != stress_secs) {
-                stress_secs = el;
-                snprintf(done_msg, sizeof(done_msg), pm_t("СТРЕСС-ТЕСТ ПРОЙДЕН: %u ИТЕРАЦИЙ ЗА 30 С.", "STRESS TEST PASSED: %u ITERATIONS IN 30 S."), stress_iters);
-            }
-            if (el >= 30) {
-                stress_ok = (stress_checksum != 0);
-                state = ST_DONE;
+            /* busy work in chunks of 20000 steps; draw() runs about 10 times a
+             * second, so the count depends on the CPU and not on the vblank */
+            for (;;) {
+                for (int i = 0; i < 20000; i++)
+                    stress_checksum = stress_checksum * 1664525u + 1013904223u;
+                stress_iters++;
+                unsigned int t = now_ms();
+                if (t - stress_t0 >= 30000u) {
+                    stress_ok = (stress_checksum != 0);
+                    snprintf(done_msg, sizeof(done_msg), pm_t("СТРЕСС-ТЕСТ ПРОЙДЕН: %u ИТЕРАЦИЙ ЗА 30 С.", "STRESS TEST PASSED: %u ITERATIONS IN 30 S."), stress_iters);
+                    state = ST_DONE;
+                    break;
+                }
+                if (t >= stress_next_draw) {
+                    stress_next_draw = t + 100;
+                    break;
+                }
             }
         } else {
             if (in.pressed & (PSP_CTRL_CROSS | PSP_CTRL_CIRCLE))
