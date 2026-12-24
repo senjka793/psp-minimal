@@ -205,6 +205,8 @@ static void launch_app(const char *dir)
         show_msg(pm_t("Нужна прошивка ARK-5.", "ARK-5 firmware is required."));
         return;
     }
+    sctrlSESetUmdFile("");
+    sctrlSESetBootConfFileIndex(0);
     strcpy(s_argp, s_path);
     struct SceKernelLoadExecVSHParam param;
     memset(&param, 0, sizeof(param));
@@ -212,8 +214,11 @@ static void launch_app(const char *dir)
     param.key = "game";
     param.argp = s_argp;
     param.args = (unsigned int)strlen(s_argp) + 1;
-    sctrlKernelLoadExecVSHWithApitype(0x141, s_path, &param);
-    show_msg(pm_t("Не удалось запустить.", "Launch failed."));
+    int r = sctrlKernelLoadExecVSHWithApitype(0x141, s_path, &param);
+    pm_log("launch.log", "launcher: %s rc=0x%08X", s_path, (unsigned)r);
+    char em[120];
+    snprintf(em, sizeof(em), pm_t("НЕ УДАЛОСЬ ЗАПУСТИТЬ: %08X", "LAUNCH FAILED: %08X"), (unsigned)r);
+    show_msg(em);
 }
 
 /* ---------------- system values ---------------- */
@@ -306,7 +311,7 @@ static void draw_home(void)
     pm_gfx_text(10, PM_H - 18, pm_t("X - ОТКРЫТЬ   SELECT - ПАНЕЛЬ", "X - OPEN   SELECT - PANEL"), COL_DIM);
     int bat = scePowerGetBatteryLifePercent();
     char cpu[48];
-    snprintf(cpu, sizeof(cpu), "%s %d МГц", pm_t("ЦП", "CPU"), scePowerGetCpuClockFrequencyInt());
+    snprintf(cpu, sizeof(cpu), pm_t("%s %d МГц", "%s %d MHz"), pm_t("ЦП", "CPU"), scePowerGetCpuClockFrequencyInt());
     pm_gfx_text_right(470, PM_H - 18, cpu, COL_DIM);
     (void)bat;
 }
@@ -336,7 +341,7 @@ static void draw_quick(void)
     int wifi = pm_cfg_get_int(&cfg, "wifi_on", 1);
     char v[4][32];
     snprintf(v[0], sizeof(v[0]), "%s", wifi ? pm_t("ВКЛ", "ON") : pm_t("ВЫКЛ", "OFF"));
-    snprintf(v[1], sizeof(v[1]), "%d МГц", oc);
+    snprintf(v[1], sizeof(v[1]), pm_t("%d МГц", "%d MHz"), oc);
     snprintf(v[2], sizeof(v[2]), "%d%%", br);
     strcpy(v[3], pm_t("ОТКРЫТЬ", "OPEN"));
     const char *nm[4] = { "WI-FI", pm_t("РАЗГОН", "OVERCLOCK"), pm_t("ЯРКОСТЬ", "BRIGHTNESS"), pm_t("ПЛАГИНЫ", "PLUGINS") };
@@ -436,24 +441,19 @@ static void reset_defaults(void)
     pm_cfg_save(&cfg);
 }
 
-static void toggle_wifi_plugin(int on)
-{
-    int i = pm_plugins_find("wpa2psp.prx");
-    if (i >= 0) {
-        pm_plugins_set(i, on);
-        pm_plugins_save();
-    }
-}
-
 static void quick_change(int dir)
 {
     if (sel_quick == 0) {
         int v = pm_cfg_get_int(&cfg, "wifi_on", 1) ? 0 : 1;
         pm_cfg_set_int(&cfg, "wifi_on", v);
         pm_cfg_save(&cfg);
-        toggle_wifi_plugin(v);
-        show_msg(v ? pm_t("WI-FI: WPA2 включён (wpa2psp)", "WI-FI: WPA2 enabled (wpa2psp)")
-                   : pm_t("WI-FI выключен", "WI-FI off"));
+        int r = pm_ark_setting_set("wpa2", v);
+        pm_log("net.log", "launcher: wpa2=%d ark rc=%d", v, r);
+        if (r == 0)
+            show_msg(v ? pm_t("WI-FI WPA2: ВКЛ. ПЕРЕЗАГРУЗИТЕ PSP.", "WI-FI WPA2: ON. RESTART THE PSP.")
+                       : pm_t("WI-FI WPA2: ВЫКЛ. ПЕРЕЗАГРУЗИТЕ PSP.", "WI-FI WPA2: OFF. RESTART THE PSP."));
+        else
+            show_msg(pm_t("НЕ УДАЛОСЬ ЗАПИСАТЬ SETTINGS.TXT ARK.", "COULD NOT WRITE ARK SETTINGS.TXT."));
     } else if (sel_quick == 1) {
         static const int sp[] = { 222, 266, 300, 333 };
         int cur = pm_cfg_get_int(&cfg, "oc_cpu", 333), idx = 3;

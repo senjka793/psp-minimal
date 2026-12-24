@@ -1,7 +1,28 @@
 #include <string.h>
 #include <stdio.h>
+#include <stdarg.h>
 #include <pspiofilemgr.h>
 #include "pspmin.h"
+
+void pm_log(const char *file, const char *fmt, ...)
+{
+    char line[256];
+    char path[128];
+    va_list ap;
+    va_start(ap, fmt);
+    vsnprintf(line, sizeof(line) - 2, fmt, ap);
+    va_end(ap);
+    int n = (int)strlen(line);
+    line[n++] = '\n';
+    line[n] = 0;
+    snprintf(path, sizeof(path), PM_ROOT "/%s", file);
+    pm_mkdir(PM_ROOT);
+    SceUID fd = sceIoOpen(path, PSP_O_WRONLY | PSP_O_CREAT | PSP_O_APPEND, 0777);
+    if (fd < 0)
+        return;
+    sceIoWrite(fd, line, n);
+    sceIoClose(fd);
+}
 
 int pm_exists(const char *path)
 {

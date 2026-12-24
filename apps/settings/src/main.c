@@ -7,6 +7,7 @@
 #include <pspctrl.h>
 #include <psploadexec_kernel.h>
 #include <systemctrl.h>
+#include <systemctrl_se.h>
 #include "pspmin.h"
 
 PSP_MODULE_INFO("PSPMinSettings", 0, 1, 0);
@@ -35,21 +36,12 @@ static void show_msg(const char *m)
     state = ST_MSG;
 }
 
-static void toggle_plugin(const char *name, int on)
-{
-    int i = pm_plugins_find(name);
-    if (i >= 0) {
-        pm_plugins_set(i, on);
-        pm_plugins_save();
-    }
-}
+static int ark_wpa2;
 
 static int wifi_is_on(void)
 {
-    int pl = pm_plugins_find("wpa2psp.prx");
-    if (pl >= 0)
-        return pm_plugins_get(pl)->on;
-    return pm_cfg_get_int(&cfg, "wifi_on", 1);
+    /* ARK-5 stores WPA2 in its own SETTINGS.TXT; config.cfg keeps the last value */
+    return ark_wpa2;
 }
 
 static void change(int dir)
@@ -64,7 +56,15 @@ static void change(int dir)
         int v = wifi_is_on() ? 0 : 1;
         pm_cfg_set_int(&cfg, "wifi_on", v);
         pm_cfg_save(&cfg);
-        toggle_plugin("wpa2psp.prx", v);
+        int r = pm_ark_setting_set("wpa2", v);
+        pm_log("net.log", "settings: wpa2=%d ark rc=%d", v, r);
+        if (r == 0)
+            ark_wpa2 = v;
+        if (r == 0)
+            show_msg(v ? pm_t("WPA2 ВКЛ В ARK. ПЕРЕЗАГРУЗИТЕ PSP.", "WPA2 ON IN ARK. RESTART THE PSP.")
+                       : pm_t("WPA2 ВЫКЛ В ARK. ПЕРЕЗАГРУЗИТЕ PSP.", "WPA2 OFF IN ARK. RESTART THE PSP."));
+        else
+            show_msg(pm_t("НЕ УДАЛОСЬ ЗАПИСАТЬ SETTINGS.TXT ARK.", "COULD NOT WRITE ARK SETTINGS.TXT."));
     } else if (sel == IT_BRIGHT) {
         int b = pm_cfg_get_int(&cfg, "brightness", 60) + dir * 10;
         if (b < 20) b = 20;
@@ -101,6 +101,8 @@ static void launch_app(const char *dir)
         show_msg(pm_t("Нужна прошивка ARK-5.", "ARK-5 firmware is required."));
         return;
     }
+    sctrlSESetUmdFile("");
+    sctrlSESetBootConfFileIndex(0);
     strcpy(s_argp, s_path);
     struct SceKernelLoadExecVSHParam param;
     memset(&param, 0, sizeof(param));
@@ -108,8 +110,11 @@ static void launch_app(const char *dir)
     param.key = "game";
     param.argp = s_argp;
     param.args = (unsigned int)strlen(s_argp) + 1;
-    sctrlKernelLoadExecVSHWithApitype(0x141, s_path, &param);
-    show_msg(pm_t("Не удалось запустить.", "Launch failed."));
+    int r = sctrlKernelLoadExecVSHWithApitype(0x141, s_path, &param);
+    pm_log("launch.log", "settings: %s rc=0x%08X", s_path, (unsigned)r);
+    char em[120];
+    snprintf(em, sizeof(em), pm_t("НЕ УДАЛОСЬ ЗАПУСТИТЬ: %08X", "LAUNCH FAILED: %08X"), (unsigned)r);
+    show_msg(em);
 }
 
 static void draw_main(void)
@@ -174,26 +179,26 @@ static void draw_wifi_info(void)
 {
     static const char *ru[] = {
         "WI-FI НА PSP: ТОЛЬКО 2,4 ГГЦ, ТОЛЬКО 802.11B.",
-        "ПРИ ВКЛЮЧЕНИИ WPA2 СЕТИ С WEP И WPA БОЛЬШЕ НЕ РАБОТАЮТ.",
-        "TKIP НЕ ПОДДЕРЖИВАЕТСЯ, НУЖЕН AES.",
-        "WPA3 НА PSP НЕВОЗМОЖЕН: ЧИП НЕ УМЕЕТ SAE.",
-        "СЕТЬ WPA2/WPA3 MIXED ОБЫЧНО РАБОТАЕТ, НО IP МОЖЕТ",
-        "НЕ ВЫДАТЬСЯ. ТОГДА ЗАДАЙТЕ IP И DNS ВРУЧНУЮ В",
-        "НАСТРОЙКАХ СЕТИ PSP (ИНФРАСТРУКТУРА -> ВРУЧНУЮ).",
-        "WPA2 В ARK-5: НАСТРОЙКИ CFW -> WPA2 = ВКЛ.",
-        "",
+        "РОУТЕР: 802.11B/G, КАНАЛ 1-11, WPA2-PSK AES.",
+        "СМЕСЬ WPA+WPA2, TKIP И WPA3 НЕ РАБОТАЮТ.",
+        "WPA2 В ARK-5: ПУНКТ WI-FI WPA2 В НАСТРОЙКАХ.",
+        "ПОСЛЕ СМЕНЫ WPA2 ПЕРЕЗАГРУЗИТЕ PSP.",
+        "ЕСЛИ НЕ РАБОТАЕТ: ПОПРОБУЙТЕ WPA2 ВКЛ И ВЫКЛ.",
+        "СЕТЬ PSP: ВЫКЛЮЧИТЕ PSP, ЗАЖМИТЕ SELECT, ВКЛЮЧИТЕ.",
+        "XMB > НАСТРОЙКИ > НАСТРОЙКИ СЕТИ > ИНФРАСТРУКТУРА.",
+        "ПРОФИЛЬ 1 (wifi_profile В config.cfg).",
         "O - НАЗАД"
     };
     static const char *en[] = {
         "PSP WI-FI: 2.4 GHZ ONLY, 802.11B ONLY.",
-        "WITH WPA2 ON, OLD WEP AND WPA NETWORKS NO LONGER WORK.",
-        "TKIP IS NOT SUPPORTED; AES IS REQUIRED.",
-        "WPA3 IS IMPOSSIBLE ON PSP: THE CHIP HAS NO SAE.",
-        "WPA2/WPA3 MIXED NETWORKS USUALLY WORK, BUT DHCP MAY",
-        "FAIL. THEN SET IP AND DNS MANUALLY IN PSP NETWORK",
-        "SETTINGS (INFRASTRUCTURE -> CUSTOM).",
-        "WPA2 IN ARK-5: CFW SETTINGS -> WPA2 = ON.",
-        "",
+        "ROUTER: 802.11B/G, CHANNEL 1-11, WPA2-PSK AES.",
+        "WPA+WPA2 MIXED, TKIP AND WPA3 DO NOT WORK.",
+        "WPA2 IN ARK-5: THE WI-FI WPA2 ITEM IN SETTINGS.",
+        "RESTART THE PSP AFTER CHANGING WPA2.",
+        "IF IT FAILS: TRY WPA2 ON AND OFF.",
+        "PSP NETWORK: POWER OFF, HOLD SELECT, POWER ON.",
+        "XMB > SETTINGS > NETWORK SETTINGS > INFRASTRUCTURE.",
+        "PROFILE 1 (wifi_profile IN config.cfg).",
         "O - BACK"
     };
     pm_gfx_text(10, 34, pm_t("WI-FI: ОГРАНИЧЕНИЯ", "WI-FI: LIMITS"), COL_ACCENT);
@@ -225,6 +230,7 @@ int main(int argc, char *argv[])
     pm_cfg_get_str(&cfg, "lang", lang, sizeof(lang));
     pm_i18n_set(lang);
     pm_plugins_load();
+    ark_wpa2 = pm_ark_setting_get("wpa2", pm_cfg_get_int(&cfg, "wifi_on", 1));
 
     for (;;) {
         PmInput in;

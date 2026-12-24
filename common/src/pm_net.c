@@ -8,6 +8,7 @@
 #include <pspnet_inet.h>
 #include <pspnet_apctl.h>
 #include <pspnet_resolver.h>
+#include <pspwlan.h>
 #include <sys/socket.h>
 #include <netinet/in.h>
 #include <arpa/inet.h>
@@ -21,8 +22,11 @@ int pm_net_init(void)
         return 0;
     sceUtilityLoadNetModule(PSP_NET_MODULE_COMMON);
     sceUtilityLoadNetModule(PSP_NET_MODULE_INET);
-    if (sceNetInit(128 * 1024, 42, 4, 42, 4) < 0)
-        return -1;
+    int r = sceNetInit(128 * 1024, 42, 4, 42, 4);
+    if (r < 0) {
+        pm_log("net.log", "sceNetInit rc=0x%08X", (unsigned)r);
+        return r;
+    }
     sceNetInetInit();
     sceNetApctlInit(0x8000, 48);
     sceNetResolverInit();
@@ -30,17 +34,52 @@ int pm_net_init(void)
     return 0;
 }
 
+static unsigned net_ms(void)
+{
+    return sceKernelGetSystemTimeLow() / 1000;
+}
+
 int pm_net_connect(void)
 {
-    if (sceNetApctlConnect(1) < 0)
-        return -1;
+    if (sceWlanGetSwitchState() <= 0) {
+        pm_log("net.log", "wlan switch is off");
+        return -3;
+    }
+    PmConfig cfg;
+    pm_cfg_init(&cfg, PM_CONFIG_PATH);
+    pm_cfg_load(&cfg);
+    int prof = pm_cfg_get_int(&cfg, "wifi_profile", 1);
+    if (prof < 1 || prof > 9)
+        prof = 1;
+
+    unsigned t0 = net_ms();
+    int r = sceNetApctlConnect(prof);
+    if (r < 0) {
+        pm_log("net.log", "apctl connect prof=%d rc=0x%08X", prof, (unsigned)r);
+        return r;
+    }
+    int seen = 0, last = -1;
     for (int i = 0; i < 400; i++) {
         int st = 0;
-        if (sceNetApctlGetState(&st) == 0 && st == 4)
+        int gr = sceNetApctlGetState(&st);
+        if (gr == 0 && st != last) {
+            last = st;
+            pm_log("net.log", "state %d after %u ms", st, net_ms() - t0);
+        }
+        if (gr == 0 && st == 4) {
+            pm_log("net.log", "connected prof=%d in %u ms", prof, net_ms() - t0);
             return 0;
+        }
+        if (gr == 0 && st > 0)
+            seen = 1;
+        if (gr == 0 && seen && st == 0) {
+            pm_log("net.log", "connect failed prof=%d after %u ms", prof, net_ms() - t0);
+            return -4;
+        }
         sceKernelDelayThread(100 * 1000);
     }
-    return -1;
+    pm_log("net.log", "connect timeout prof=%d seen=%d after %u ms", prof, seen, net_ms() - t0);
+    return -2;
 }
 
 int pm_sock_connect(const char *host, int port)

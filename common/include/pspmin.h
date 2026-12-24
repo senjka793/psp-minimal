@@ -16,6 +16,7 @@
 #define PM_CATALOG_PATH    PM_ROOT "/catalog.json"
 #define PM_DOWNLOAD_DIR    PM_ROOT "/downloads"
 #define PM_PLUGINS_TXT     "ms0:/SEPLUGINS/PLUGINS.TXT"
+#define PM_ARK_SETTINGS    "ms0:/PSP/SAVEDATA/ARK_01234/SETTINGS.TXT"
 #define PM_SCREENSHOT_DIR  "ms0:/PSP/SCREENSHOT"
 #define PM_GAME_DIR        "ms0:/PSP/GAME"
 #define PM_ISO_DIR         "ms0:/ISO"
@@ -58,6 +59,13 @@ const char *pm_ext(const char *path);
 int  pm_mkdirs(const char *path);
 int  pm_copy_tree(const char *src, const char *dst);
 int  pm_remove_tree(const char *path);
+
+/* ---- small log file: ms0:/PSPMINIMAL/<file>, one line per call ---- */
+void pm_log(const char *file, const char *fmt, ...);
+
+/* ---- ARK-5 CFW settings (SETTINGS.TXT): option on/off ---- */
+int  pm_ark_setting_set(const char *name, int on);
+int  pm_ark_setting_get(const char *name, int def);
 
 /* ---- SHA-256 / HMAC-SHA256 ---- */
 typedef struct {
@@ -144,8 +152,11 @@ int  pm_zip_extract_all(const char *zip_path, const char *dest_dir, void (*progr
 int  pm_text_input(const char *title, char *buf, int max_len);
 
 /* ---- network: sockets (PSP: sceNetInet; host tests: BSD/Winsock) ---- */
-int  pm_net_init(void);          /* load net modules and start inet (PSP) */
-int  pm_net_connect(void);       /* connect the saved Wi-Fi profile */
+int  pm_net_init(void);          /* load net modules and start inet (PSP); 0 ok or PSP error code */
+/* Connect the Wi-Fi profile (index wifi_profile from config.cfg, default 1).
+ * Returns 0 ok; a negative PSP error code from sceNetApctlConnect;
+ * -2 timeout (40 s), -3 WLAN switch is off, -4 connection dropped. */
+int  pm_net_connect(void);
 int  pm_sock_connect(const char *host, int port);
 int  pm_sock_listen(int port);
 int  pm_sock_accept_to(int listen_sock, int timeout_ms);

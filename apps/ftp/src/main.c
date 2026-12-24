@@ -31,6 +31,7 @@ static int ftp_port = 21;
 static int web_port = 8080;
 static char ip_buf[64];
 static char status_line[160];
+static char net_reason[96];
 static int status_good;
 static SceUID th_ftp = -1, th_web = -1;
 
@@ -55,11 +56,24 @@ static void draw(void)
     pm_gfx_text(10, 20, pm_t("FTP И ВЕБ ДОСТУП", "FTP AND WEB ACCESS"), COL_ACCENT);
     pm_gfx_text_right(470, 20, pm_t("O / START - СТОП", "O / START - STOP"), COL_DIM);
 
-    pm_gfx_panel(20, 48, 440, 136, COL_PANEL2, COL_ACCENT);
+    pm_gfx_panel(20, 34, 440, 204, COL_PANEL2, ip_buf[0] ? COL_ACCENT : COL_WARN);
 
     if (!ip_buf[0]) {
-        pm_gfx_text(34, 70, pm_t("Нет подключения к Wi-Fi.", "No Wi-Fi connection."), COL_WARN);
-        pm_gfx_text(34, 92, pm_t("Проверьте сеть в настройках PSP и включите WPA2.", "Check the network in PSP settings and turn WPA2 on."), COL_DIM);
+        int y = 88;
+        pm_gfx_text(32, 46, pm_t("НЕТ ПОДКЛЮЧЕНИЯ К СЕТИ", "NO NETWORK CONNECTION"), COL_WARN);
+        pm_gfx_text(32, 64, net_reason, COL_TEXT);
+        pm_gfx_text(32, y, pm_t("1. СЕТЬ PSP: ВЫКЛЮЧИТЕ PSP, ЗАЖМИТЕ SELECT, ВКЛЮЧИТЕ.",
+                                "1. PSP NETWORK: POWER OFF, HOLD SELECT, POWER ON."), COL_TEXT); y += 18;
+        pm_gfx_text(32, y, pm_t("2. В XMB: НАСТРОЙКИ > НАСТРОЙКИ СЕТИ > ИНФРАСТРУКТУРА.",
+                                "2. XMB > SETTINGS > NETWORK SETTINGS > INFRASTRUCTURE."), COL_TEXT); y += 18;
+        pm_gfx_text(32, y, pm_t("3. WPA2: НАСТРОЙКИ > WI-FI WPA2, ЗАТЕМ ПЕРЕЗАГРУЗКА.",
+                                "3. WPA2: SETTINGS > WI-FI WPA2, THEN RESTART."), COL_TEXT); y += 18;
+        pm_gfx_text(32, y, pm_t("4. РОУТЕР: 2,4 ГГЦ, WPA2-PSK AES, БЕЗ WPA3 И TKIP.",
+                                "4. ROUTER: 2.4 GHZ, WPA2-PSK AES, NO WPA3 OR TKIP."), COL_TEXT); y += 18;
+        pm_gfx_text(32, y, pm_t("5. WPA2 В ARK-5 МОЖЕТ НЕ РАБОТАТЬ: ПРОБУЙТЕ ВКЛ И ВЫКЛ.",
+                                "5. ARK-5 WPA2 MAY FAIL: TRY ON AND OFF."), COL_DIM); y += 18;
+        pm_gfx_text(32, y, pm_t("ПРОТОКОЛ: ms0:/PSPMINIMAL/net.log",
+                                "LOG: ms0:/PSPMINIMAL/net.log"), COL_DIM);
     } else {
         pm_gfx_text(34, 62, pm_t("АДРЕС PSP", "PSP ADDRESS"), COL_DIM);
         pm_gfx_text(180, 62, ip_buf, COL_GOOD);
@@ -109,11 +123,17 @@ int main(int argc, char *argv[])
 
     /* connect to the saved Wi-Fi profile */
     status_line[0] = 0;
+    net_reason[0] = 0;
     pm_gfx_begin(COL_BG);
     pm_gfx_text(20, 100, pm_t("Подключение к сети...", "Connecting to the network..."), COL_ACCENT);
     pm_gfx_text(20, 122, pm_t("Подключение занимает до 40 секунд.", "The connection can take up to 40 seconds."), COL_DIM);
     pm_gfx_end();
-    if (pm_net_init() == 0 && pm_net_connect() == 0) {
+    int init_rc = pm_net_init();
+    int conn_rc = init_rc == 0 ? pm_net_connect() : init_rc;
+    if (init_rc != 0) {
+        pm_log("net.log", "ftp: net init rc=0x%08X", (unsigned)init_rc);
+        snprintf(net_reason, sizeof(net_reason), pm_t("ОШИБКА МОДУЛЕЙ СЕТИ: 0x%08X", "NETWORK MODULES ERROR: 0x%08X"), (unsigned)init_rc);
+    } else if (conn_rc == 0) {
         SceNetApctlInfo info;
         memset(&info, 0, sizeof(info));
         if (sceNetApctlGetInfo(PSP_NET_APCTL_INFO_IP, &info) == 0)
@@ -145,7 +165,15 @@ int main(int argc, char *argv[])
         if (status_good)
             snprintf(status_line, sizeof(status_line), pm_t("Серверы запущены.", "Servers are running."));
     } else {
-        snprintf(status_line, sizeof(status_line), pm_t("Нет сети. Проверьте Wi-Fi в настройках PSP и включите WPA2.", "No network. Check Wi-Fi in PSP settings and turn WPA2 on."));
+        pm_log("net.log", "ftp: connect rc=%d (0x%08X)", conn_rc, (unsigned)conn_rc);
+        if (conn_rc == -2)
+            strcpy(net_reason, pm_t("ТАЙМ-АУТ ПОДКЛЮЧЕНИЯ (40 С)", "CONNECT TIMEOUT (40 S)"));
+        else if (conn_rc == -3)
+            strcpy(net_reason, pm_t("ПЕРЕКЛЮЧАТЕЛЬ WI-FI ВЫКЛЮЧЕН", "WI-FI SWITCH IS OFF"));
+        else if (conn_rc == -4)
+            strcpy(net_reason, pm_t("ТОЧКА ДОСТУПА ОТКЛОНИЛА ПОДКЛЮЧЕНИЕ", "ACCESS POINT REJECTED THE CONNECTION"));
+        else
+            snprintf(net_reason, sizeof(net_reason), pm_t("ОШИБКА ПОДКЛЮЧЕНИЯ: 0x%08X", "CONNECT ERROR: 0x%08X"), (unsigned)conn_rc);
         status_good = 0;
     }
 
