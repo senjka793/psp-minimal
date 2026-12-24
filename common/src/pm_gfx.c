@@ -17,6 +17,7 @@ void pm_gfx_init(void)
 {
     sceDisplaySetMode(0, PM_W, PM_H);
     memset(fbuf[0], 0, sizeof(fbuf[0]));
+    sceKernelDcacheWritebackRange(fbuf[0], sizeof(fbuf[0]));
     sceDisplaySetFrameBuf(fbuf[0], PM_STRIDE, PSP_DISPLAY_PIXEL_FORMAT_8888, PSP_DISPLAY_SETBUF_IMMEDIATE);
     back = 1;
     started = 1;
@@ -34,6 +35,8 @@ void pm_gfx_begin(unsigned int clear)
 
 void pm_gfx_end(void)
 {
+    /* the display reads RAM directly: flush the CPU cache first */
+    sceKernelDcacheWritebackRange(fbuf[back], PM_STRIDE * PM_H * (int)sizeof(unsigned int));
     sceDisplaySetFrameBuf(fbuf[back], PM_STRIDE, PSP_DISPLAY_PIXEL_FORMAT_8888, PSP_DISPLAY_SETBUF_NEXTFRAME);
     back ^= 1;
 }
@@ -70,16 +73,17 @@ void pm_gfx_panel(int x, int y, int w, int h, unsigned int fill, unsigned int bo
 
 static void draw_glyph(int x, int y, const unsigned char *g, unsigned int color, int scale)
 {
-    int r, c, sy, sx;
-    for (r = 0; r < 8; r++) {
-        if (!g[r])
+    int col, r, sy, sx;
+    /* glyphs are stored by columns: g[col] bits 0..7 are rows */
+    for (col = 0; col < 8; col++) {
+        if (!g[col])
             continue;
-        for (c = 0; c < 8; c++) {
-            if (!(g[r] & (1 << c)))
+        for (r = 0; r < 8; r++) {
+            if (!(g[col] & (1 << r)))
                 continue;
             for (sy = 0; sy < scale; sy++)
                 for (sx = 0; sx < scale; sx++) {
-                    int px = x + c * scale + sx, py = y + r * scale + sy;
+                    int px = x + col * scale + sx, py = y + r * scale + sy;
                     if (px >= 0 && px < PM_W && py >= 0 && py < PM_H && fb)
                         fb[py * PM_STRIDE + px] = color;
                 }

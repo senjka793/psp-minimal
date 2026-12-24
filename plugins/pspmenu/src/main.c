@@ -357,10 +357,10 @@ static const unsigned char *glyph_of(unsigned cp)
 static int glyph_width(const unsigned char *g)
 {
     int w = 0;
-    for (int r = 0; r < 8; r++)
-        for (int c = 0; c < 8; c++)
-            if ((g[r] & (1 << c)) && c + 1 > w)
-                w = c + 1;
+    /* glyphs are stored by columns: g[col] bits 0..7 are rows */
+    for (int col = 0; col < 8; col++)
+        if (g[col])
+            w = col + 1;
     return w;
 }
 
@@ -400,9 +400,9 @@ static void ptr_text(int x, int y, const char *s, u16 c)
         const unsigned char *g = glyph_of(cp);
         int gw = g ? glyph_width(g) : 0;
         if (g) {
-            for (int r = 0; r < 8; r++)
-                for (int col = 0; col < 8; col++)
-                    if (g[r] & (1 << col)) {
+            for (int col = 0; col < 8; col++)
+                for (int r = 0; r < 8; r++)
+                    if (g[col] & (1 << r)) {
                         int px = cx + col, py = y + r;
                         if (px >= 0 && px < SCR_W && py >= 0 && py < PANEL_H)
                             panel_buf[py * SCR_W + px] = c;

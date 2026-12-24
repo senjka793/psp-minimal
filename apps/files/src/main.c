@@ -2,6 +2,7 @@
  * rename, delete (with a question), unpack ZIP. */
 #include <string.h>
 #include <stdio.h>
+#include <stdarg.h>
 #include <pspkernel.h>
 #include <pspctrl.h>
 #include <pspdisplay.h>
@@ -19,6 +20,7 @@ PSP_MAIN_THREAD_ATTR(PSP_THREAD_ATTR_USER | PSP_THREAD_ATTR_VFPU);
 #define COL_WARN   PM_COLOR(255, 96, 96)
 
 #define MAX_ENT 128
+#define LOG_PATH PM_ROOT "/files.log"
 
 enum { ST_LIST, ST_ACT, ST_MSG, ST_CONFIRM };
 
@@ -40,6 +42,37 @@ static int has_unzip;
 static char op_path[256];
 static int op_unzip;
 
+/* Startup trace: one line per step in ms0:/PSPMINIMAL/files.log. The file is
+ * opened and closed on every line, so the last line stays on the card even if
+ * the PSP reboots right after it. */
+static void log_msg(const char *fmt, ...)
+{
+    char line[192];
+    va_list ap;
+    va_start(ap, fmt);
+    vsnprintf(line, sizeof(line) - 2, fmt, ap);   /* room for "\n" and NUL */
+    va_end(ap);
+    int n = (int)strlen(line);
+    line[n++] = '\n';
+    line[n] = 0;
+    SceUID fd = sceIoOpen(LOG_PATH, PSP_O_WRONLY | PSP_O_CREAT | PSP_O_APPEND, 0777);
+    if (fd < 0)
+        return;
+    sceIoWrite(fd, line, n);
+    sceIoClose(fd);
+}
+
+static void log_reset(void)
+{
+    pm_mkdir(PM_ROOT);
+    SceUID fd = sceIoOpen(LOG_PATH, PSP_O_WRONLY | PSP_O_CREAT | PSP_O_TRUNC, 0777);
+    if (fd < 0)
+        return;
+    const char *s = "files: start\n";
+    sceIoWrite(fd, s, (int)strlen(s));
+    sceIoClose(fd);
+}
+
 static void show_msg(const char *m, int color)
 {
     strncpy(message, m, sizeof(message) - 1);
@@ -58,36 +91,46 @@ static void join_path(const char *dir, const char *name, char *out, int out_size
 
 static void load_dir(const char *path)
 {
+    log_msg("dir: open \"%s\"", path);
     nent = 0;
     sel = 0;
     top = 0;
     SceUID d = sceIoDopen(path);
-    if (d < 0)
+    if (d < 0) {
+        log_msg("dir: dopen failed (%d)", (int)d);
         return;
+    }
+    log_msg("dir: dopen ok");
     SceIoDirent de;
+    while (nent < MAX_ENT && sceIoDread(d, &de) > 0) {
+        if (!strcmp(de.d_name, ".") || !strcmp(de.d_name, ".."))
+            continue;
+        Entry *e = &ent[nent++];
+        strncpy(e->name, de.d_name, sizeof(e->name) - 1);
+        e->name[sizeof(e->name) - 1] = 0;
+        e->is_dir = (de.d_stat.st_attr & FIO_SO_IFDIR) ? 1 : 0;
+        e->size = (long)de.d_stat.st_size;
+        log_msg("dir: entry %d \"%s\"%s", nent, e->name, e->is_dir ? "/" : "");
+    }
+    log_msg("dir: list done, %d entries", nent);
+    sceIoDclose(d);
+    log_msg("dir: closed");
+    /* folders first, same order inside each group (no lseek on a folder) */
+    int out = 0;
     for (int pass = 0; pass < 2; pass++) {
-        sceIoLseek(d, 0, PSP_SEEK_SET);
-        /* restart the directory listing between passes */
-        if (pass > 0) {
-            sceIoDclose(d);
-            d = sceIoDopen(path);
-            if (d < 0)
-                break;
-        }
-        while (nent < MAX_ENT && sceIoDread(d, &de) > 0) {
-            if (!strcmp(de.d_name, ".") || !strcmp(de.d_name, ".."))
+        for (int i = 0; i < nent; i++) {
+            if ((ent[i].is_dir != 0) != (pass == 0))
                 continue;
-            int is_dir = (de.d_stat.st_attr & FIO_SO_IFDIR) ? 1 : 0;
-            if ((pass == 0) != (is_dir != 0))
-                continue;
-            Entry *e = &ent[nent++];
-            strncpy(e->name, de.d_name, sizeof(e->name) - 1);
-            e->name[sizeof(e->name) - 1] = 0;
-            e->is_dir = is_dir;
-            e->size = (long)de.d_stat.st_size;
+            if (out != i) {
+                Entry t = ent[i];
+                for (int j = i; j > out; j--)
+                    ent[j] = ent[j - 1];
+                ent[out] = t;
+            }
+            out++;
         }
     }
-    sceIoDclose(d);
+    log_msg("dir: sorted, ready");
 }
 
 static int act_total(void)
@@ -117,6 +160,13 @@ static const char *act_en(int i)
 
 static void draw(void)
 {
+    static int frames;
+    static int last_state = -1, last_nent = -1;
+    int trace = (frames < 3 || state != last_state || nent != last_nent);
+    if (trace)
+        log_msg("draw: begin frame %d state=%d entries=%d", frames + 1, state, nent);
+    last_state = state;
+    last_nent = nent;
     pm_gfx_begin(COL_BG);
     if (state == ST_LIST) {
         pm_gfx_text(10, 12, cur, COL_ACCENT);
@@ -169,6 +219,9 @@ static void draw(void)
         pm_gfx_text(32, 168, pm_t("X - ЗАКРЫТЬ", "X - CLOSE"), COL_DIM);
     }
     pm_gfx_end();
+    if (trace)
+        log_msg("draw: end frame %d", frames + 1);
+    frames++;
 }
 
 static int confirm_yes;
@@ -255,16 +308,23 @@ static void open_actions(void)
 int main(int argc, char *argv[])
 {
     (void)argc; (void)argv;
+    log_reset();
+    log_msg("main: log ready");
     pm_gfx_init();
+    log_msg("main: gfx init ok");
     pm_input_init();
+    log_msg("main: input init ok");
     PmConfig cfg;
     pm_cfg_init(&cfg, PM_CONFIG_PATH);
-    pm_cfg_load(&cfg);
+    int cfg_ok = pm_cfg_load(&cfg);
     char lang[8] = "ru";
     pm_cfg_get_str(&cfg, "lang", lang, sizeof(lang));
     pm_i18n_set(lang);
-    pm_mkdir(PM_ISO_DIR);
+    log_msg("main: config load=%d lang=%s", cfg_ok, lang);
+    int mk = pm_mkdir(PM_ISO_DIR);
+    log_msg("main: mkdir ISO -> %d", mk);
     load_dir(cur);
+    log_msg("main: first load_dir ok");
 
     for (;;) {
         PmInput in;
@@ -334,6 +394,7 @@ int main(int argc, char *argv[])
         draw();
         sceDisplayWaitVblankStart();
     }
+    log_msg("main: exit");
     sceKernelExitGame();
     return 0;
 }

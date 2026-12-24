@@ -1,5 +1,6 @@
 /* PSP Minimal 8x8 font data, shared by user apps and the kernel plugin.
- * Rows are bytes, bit 0 = leftmost pixel. Letters are uppercase only. */
+ * Bytes are columns: byte 0 is the left column, bit 0 is the top row.
+ * Letters are uppercase only. */
 #ifndef PM_FONT_DATA_H
 #define PM_FONT_DATA_H
 

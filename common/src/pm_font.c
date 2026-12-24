@@ -52,12 +52,12 @@ const unsigned char *pm_font_glyph(unsigned int cp)
 int pm_font_width(unsigned int cp)
 {
     const unsigned char *g = pm_font_glyph(cp);
-    int r, c, w = 0;
+    int col, w = 0;
     if (!g)
         return 0;
-    for (r = 0; r < 8; r++)
-        for (c = 0; c < 8; c++)
-            if ((g[r] & (1 << c)) && c + 1 > w)
-                w = c + 1;
+    /* glyphs are stored by columns: g[col] bits 0..7 are rows */
+    for (col = 0; col < 8; col++)
+        if (g[col])
+            w = col + 1;
     return w;
 }
