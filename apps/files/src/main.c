@@ -314,8 +314,11 @@ int main(int argc, char *argv[])
     log_reset();
     log_msg("main: log ready");
     pm_gfx_init();
+    pm_gfx_apply_saved_dim();
     log_msg("main: gfx init ok");
     pm_input_init();
+    PmShade shade;
+    pm_shade_init(&shade);
     log_msg("main: input init ok");
     PmConfig cfg;
     pm_cfg_init(&cfg, PM_CONFIG_PATH);
@@ -337,6 +340,10 @@ int main(int argc, char *argv[])
     for (;;) {
         PmInput in;
         pm_input_poll(&in);
+        if (pm_shade_input(&shade, &in, NULL)) {
+            pm_shade_frame(&shade);
+            continue;
+        }
         if (state == ST_MSG) {
             if (in.pressed & (PSP_CTRL_CROSS | PSP_CTRL_CIRCLE))
                 state = ST_LIST;

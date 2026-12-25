@@ -82,6 +82,62 @@ int pm_net_connect(void)
     return -2;
 }
 
+/* ---- Wi-Fi status for the control shade ---- */
+static int wifi_req;      /* connect was already sent */
+static int wifi_seen;     /* APCTL left the idle state */
+static int wifi_inited;   /* net init was already tried in this check */
+
+void pm_net_wifi_check_start(void)
+{
+    wifi_req = 0;
+    wifi_seen = 0;
+    wifi_inited = 0;
+}
+
+int pm_net_wifi_check_poll(unsigned int elapsed_ms)
+{
+    if (sceWlanGetSwitchState() <= 0) {
+        wifi_req = 0;
+        return PM_WIFI_OFF;
+    }
+    if (!wifi_inited) {
+        wifi_inited = 1;
+        if (pm_net_init() < 0)
+            return PM_WIFI_FAILED;
+    }
+    int st = 0;
+    if (sceNetApctlGetState(&st) != 0)
+        st = 0;
+    if (st == 4) {
+        wifi_req = 0;
+        return PM_WIFI_CONNECTED;
+    }
+    if (st > 0)
+        wifi_seen = 1;
+    else if (wifi_seen && wifi_req)
+        return PM_WIFI_FAILED;   /* was connecting, then dropped */
+
+    if (!wifi_req && st == 0) {
+        PmConfig cfg;
+        pm_cfg_init(&cfg, PM_CONFIG_PATH);
+        pm_cfg_load(&cfg);
+        int prof = pm_cfg_get_int(&cfg, "wifi_profile", 1);
+        if (prof < 1 || prof > 9)
+            prof = 1;
+        int r = sceNetApctlConnect(prof);
+        if (r < 0) {
+            pm_log("net.log", "wifi check: connect prof=%d rc=0x%08X", prof, (unsigned)r);
+            wifi_req = 1;   /* do not retry every frame */
+            wifi_seen = 1;
+            return PM_WIFI_FAILED;
+        }
+        wifi_req = 1;
+    }
+    if (elapsed_ms >= 10000)
+        return PM_WIFI_FAILED;
+    return PM_WIFI_CHECKING;
+}
+
 int pm_sock_connect(const char *host, int port)
 {
     int rid = -1;

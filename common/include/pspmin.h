@@ -87,6 +87,10 @@ void pm_hmac_sha256(const void *key, int key_len, const void *msg, int msg_len, 
 #define PM_COLOR(r, g, b)   PM_RGBA(r, g, b, 255)
 
 void pm_gfx_init(void);
+/* software screen dim: 10..100 percent (used where the display driver is not available) */
+void pm_gfx_set_dim(int percent);
+/* read "brightness" from config.cfg and apply it (call once after pm_gfx_init) */
+void pm_gfx_apply_saved_dim(void);
 void pm_gfx_begin(unsigned int clear);
 void pm_gfx_end(void);
 void pm_gfx_rect(int x, int y, int w, int h, unsigned int color);
@@ -97,6 +101,10 @@ void pm_gfx_text_scale(int x, int y, const char *s, unsigned int color, int scal
 void pm_gfx_text_right(int xr, int y, const char *s, unsigned int color);
 int  pm_gfx_text_width(const char *s);
 int  pm_gfx_text_width_scale(const char *s, int scale);
+/* draw a PM_COLOR image scaled to cover the rect (centre crop).
+ * bright_percent 0..100 dims the image; transparent pixels are skipped. */
+void pm_gfx_image_cover(int x, int y, int w, int h, const unsigned int *src,
+                        int sw, int sh, int bright_percent);
 
 /* ---- input ---- */
 typedef struct {
@@ -108,6 +116,42 @@ typedef struct {
 void pm_input_init(void);
 void pm_input_poll(PmInput *in);
 unsigned int pm_input_peek(void);
+
+/* ---- control shade (L button): brightness, volume, battery, Wi-Fi, memory card, notices ----
+ * Shared by all apps. Typical use in the app loop:
+ *   pm_input_poll(&in);
+ *   if (pm_shade_input(&shade, &in, NULL)) { pm_shade_frame(&shade); continue; }
+ * (pm_shade_frame draws its own full screen; launcher draws pm_shade_panel over its screen) */
+typedef struct PmShade {
+    int open;
+    int sel;                /* 0 = brightness, 1 = volume */
+    unsigned int t0;        /* open time (slide animation) */
+    int bright, vol;        /* values shown in the shade */
+    int bat, charging;
+    int wifi_sw;
+    int wifi;               /* PM_WIFI_* */
+    unsigned int wifi_t0;
+    int mb_ok;
+    long long mb;
+    int nnotices, none;
+    char notices[4][72];
+} PmShade;
+
+void pm_shade_init(PmShade *s);
+/* Call every frame after pm_input_poll. Opens on L; returns 1 while the shade is open
+ * (the app must skip its own keys). On the closing frame it returns 0 and clears
+ * in->pressed / in->released, so the close key does not reach the app.
+ * msg: optional text shown in notifications. */
+int  pm_shade_input(PmShade *s, PmInput *in, const char *msg);
+void pm_shade_panel(PmShade *s);   /* sliding panel only: call inside pm_gfx_begin/end */
+void pm_shade_frame(PmShade *s);   /* full screen: begin, panel, end */
+
+/* ---- PNG image decode: 8-bit, non-interlaced (grey, RGB, palette, grey+alpha, RGBA) ----
+ * Decodes one image at a time into a static pixel buffer (max 480x272).
+ * Returns 0 ok; *w / *h get the image size. */
+int  pm_png_decode_at(const char *path, long long offset, int size, int *w, int *h);
+/* pixels of the last decoded image, PM_COLOR format (0 means transparent) */
+const unsigned int *pm_png_pixels(void);
 
 /* ---- language: "ru" or "en" ---- */
 void pm_i18n_set(const char *code);
@@ -157,6 +201,14 @@ int  pm_net_init(void);          /* load net modules and start inet (PSP); 0 ok 
  * Returns 0 ok; a negative PSP error code from sceNetApctlConnect;
  * -2 timeout (40 s), -3 WLAN switch is off, -4 connection dropped. */
 int  pm_net_connect(void);
+/* Wi-Fi status for the control shade: non-blocking check started when the shade opens.
+ * pm_net_wifi_check_start() first, then pm_net_wifi_check_poll(elapsed_ms) each frame. */
+#define PM_WIFI_OFF       0   /* WLAN switch is off */
+#define PM_WIFI_CHECKING  1   /* connecting / checking */
+#define PM_WIFI_CONNECTED 2
+#define PM_WIFI_FAILED    3   /* switch is on, but there is no connection */
+void pm_net_wifi_check_start(void);
+int  pm_net_wifi_check_poll(unsigned int elapsed_ms);
 int  pm_sock_connect(const char *host, int port);
 int  pm_sock_listen(int port);
 int  pm_sock_accept_to(int listen_sock, int timeout_ms);

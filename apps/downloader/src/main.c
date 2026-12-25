@@ -404,6 +404,7 @@ int main(int argc, char *argv[])
 {
     (void)argc; (void)argv;
     pm_gfx_init();
+    pm_gfx_apply_saved_dim();
     pm_input_init();
     pm_cfg_init(&cfg, PM_CONFIG_PATH);
     pm_cfg_load(&cfg);
@@ -411,11 +412,17 @@ int main(int argc, char *argv[])
     pm_cfg_get_str(&cfg, "lang", lang, sizeof(lang));
     pm_i18n_set(lang);
     pm_catalog_load(PM_CATALOG_PATH);
+    PmShade shade;
+    pm_shade_init(&shade);
 
     for (;;) {
         if (state == ST_LIST) {
             PmInput in;
             pm_input_poll(&in);
+            if (pm_shade_input(&shade, &in, NULL)) {
+                pm_shade_frame(&shade);
+                continue;
+            }
             int n = 0;
             while (pm_catalog_get(n)) n++;
             int total = n + 1;
@@ -456,6 +463,10 @@ int main(int argc, char *argv[])
         } else if (state == ST_MSG) {
             PmInput in;
             pm_input_poll(&in);
+            if (pm_shade_input(&shade, &in, NULL)) {
+                pm_shade_frame(&shade);
+                continue;
+            }
             if (in.pressed & (PSP_CTRL_CROSS | PSP_CTRL_CIRCLE))
                 state = ST_LIST;
         }

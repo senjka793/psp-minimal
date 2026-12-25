@@ -1,7 +1,9 @@
 /* PSP Minimal - main panel (home screen).
  * - top bar: battery, Wi-Fi, free space, clock
+ * - home: "Continue" banner with a darkened picture of the last app/game, tiles row below
  * - one row of tiles: Games, Downloads, Files, Music, Settings
  * - Select: quick switches (Wi-Fi, overclock, brightness, plugins)
+ * - L: phone-like control shade (shared module pm_shade)
  * - boot watchdog: after 3 failed starts only the recovery screen is shown
  * - overclock rollback: 2 failed starts after overclock -> safe 333 MHz */
 #include <string.h>
@@ -38,6 +40,19 @@ static int state = ST_HOME;
 static int sel_tile, sel_game, sel_quick, sel_plugin, sel_recovery;
 static char message[160];
 static int msg_ttl;
+static int msg_prev = ST_HOME;
+
+/* control shade (L button): shared module */
+static PmShade shade;
+
+/* "continue" banner: last launched app or game */
+static int last_ok;          /* saved item exists on the card */
+static char last_path[192];
+static char last_name[64];
+static int last_iso;
+static int art_ok;           /* picture of the last item is decoded */
+static int art_w, art_h;
+
 static unsigned int now_ms(void) { return sceKernelGetSystemTimeLow() / 1000; }
 
 /* ---------------- small file helpers ---------------- */
@@ -63,6 +78,12 @@ static void show_msg(const char *m)
     strncpy(message, m, sizeof(message) - 1);
     message[sizeof(message) - 1] = 0;
     msg_ttl = 180;
+    /* the message is drawn only in ST_MSG: switch to it and remember where to go back */
+    if (state != ST_MSG) {
+        if (state != ST_RECOVERY)
+            msg_prev = state;
+        state = ST_MSG;
+    }
 }
 
 /* ---------------- overclock ---------------- */
@@ -101,7 +122,7 @@ static void oc_boot_check(PmConfig *c, int *reset_needed)
 /* ---------------- games ---------------- */
 #define MAX_GAMES 48
 typedef struct {
-    char name[48];
+    char name[64];
     char path[160];
     int  iso;
 } Game;
@@ -157,6 +178,180 @@ static void scan_games(void)
     }
 }
 
+/* ---------------- last launched item / picture for "Continue" ---------------- */
+static void save_last(const char *path, const char *name, int iso)
+{
+    pm_cfg_set(&cfg, "last_path", path);
+    pm_cfg_set(&cfg, "last_name", name);
+    pm_cfg_set_int(&cfg, "last_iso", iso);
+    pm_cfg_save(&cfg);
+}
+
+static void load_last(void)
+{
+    last_ok = 0;
+    art_ok = 0;
+    last_path[0] = 0;
+    last_name[0] = 0;
+    last_iso = 0;
+    art_w = art_h = 0;
+    pm_cfg_get_str(&cfg, "last_path", last_path, sizeof(last_path));
+    pm_cfg_get_str(&cfg, "last_name", last_name, sizeof(last_name));
+    last_iso = pm_cfg_get_int(&cfg, "last_iso", 0) ? 1 : 0;
+    if (!last_path[0] || !pm_exists(last_path))
+        return;
+    if (!last_name[0])
+        strncpy(last_name, pm_basename(last_path), sizeof(last_name) - 1);
+    last_name[sizeof(last_name) - 1] = 0;
+    last_ok = 1;
+}
+
+static unsigned int rd32le(const unsigned char *p)
+{
+    return (unsigned int)p[0] | ((unsigned int)p[1] << 8) |
+           ((unsigned int)p[2] << 16) | ((unsigned int)p[3] << 24);
+}
+
+/* picture from a PBP file: PIC1.PNG, then PIC0.PNG, then ICON0.PNG */
+static int art_from_pbp(const char *path)
+{
+    unsigned char hdr[40];
+    int n = pm_read_file(path, hdr, sizeof(hdr));
+    if (n < 40 || memcmp(hdr, "\0PBP", 4) != 0)
+        return 0;
+    long fsize = pm_file_size(path);
+    static const int order[3] = { 4, 3, 1 };
+    for (int k = 0; k < 3; k++) {
+        int i = order[k];
+        unsigned int a = rd32le(hdr + 8 + i * 4);
+        unsigned int b = (i < 7) ? rd32le(hdr + 8 + (i + 1) * 4)
+                                 : (unsigned int)(fsize > 0 ? fsize : 0);
+        if (b <= a || a < 40 || (fsize > 0 && (long)b > fsize))
+            continue;
+        int w = 0, h = 0;
+        if (pm_png_decode_at(path, (long long)a, (int)(b - a), &w, &h) == 0 && w > 0 && h > 0) {
+            art_w = w;
+            art_h = h;
+            return 1;
+        }
+    }
+    return 0;
+}
+
+/* ISO9660: names in directory records end with ";1" and may have spaces */
+static int iso_name_is(const char *rec, int nlen, const char *want)
+{
+    int n = nlen;
+    while (n > 0 && rec[n - 1] == ' ')
+        n--;
+    if (n > 2 && rec[n - 2] == ';' && rec[n - 1] == '1')
+        n -= 2;
+    int wl = (int)strlen(want);
+    if (n != wl)
+        return 0;
+    for (int i = 0; i < n; i++) {
+        unsigned char a = (unsigned char)rec[i], b = (unsigned char)want[i];
+        if (a >= 'a' && a <= 'z') a = (unsigned char)(a - 32);
+        if (b >= 'a' && b <= 'z') b = (unsigned char)(b - 32);
+        if (a != b)
+            return 0;
+    }
+    return 1;
+}
+
+/* Find a file or folder in an ISO9660 directory. Returns 1 and its LBA and size. */
+static int iso_find(SceUID fd, unsigned int dir_lba, unsigned int dir_size,
+                    const char *want, unsigned int *out_lba, unsigned int *out_size,
+                    int *out_dir)
+{
+    static unsigned char sec[2048];
+    unsigned int sec_idx = 0;
+    while ((unsigned long long)sec_idx * 2048ULL < dir_size) {
+        SceOff off = (SceOff)(((unsigned long long)(dir_lba + sec_idx)) * 2048ULL);
+        if (sceIoLseek(fd, off, PSP_SEEK_SET) < 0)
+            return 0;
+        int n = sceIoRead(fd, sec, 2048);
+        if (n < 4)
+            return 0;
+        int lim = n;
+        int p = 0;
+        while (p < lim) {
+            int rl = sec[p];
+            if (rl == 0)
+                break;   /* next sector */
+            if (p + rl > lim || rl < 34)
+                break;
+            int nlen = sec[p + 32];
+            if (nlen > 0 && p + 33 + nlen <= lim &&
+                iso_name_is((const char *)sec + p + 33, nlen, want)) {
+                *out_lba = rd32le(sec + p + 2);
+                *out_size = rd32le(sec + p + 10);
+                *out_dir = (sec[p + 25] & 2) ? 1 : 0;
+                return 1;
+            }
+            p += rl;
+        }
+        sec_idx++;
+    }
+    return 0;
+}
+
+/* picture from an ISO game image: PSP_GAME/PIC1.PNG, then PSP_GAME/ICON0.PNG */
+static int art_from_iso(const char *path)
+{
+    static const char *names[2] = { "PIC1.PNG", "ICON0.PNG" };
+    static unsigned char sec[2048];
+    SceUID fd = sceIoOpen(path, PSP_O_RDONLY, 0);
+    if (fd < 0)
+        return 0;
+    if (sceIoLseek(fd, (SceOff)(16 * 2048), PSP_SEEK_SET) < 0 ||
+        sceIoRead(fd, sec, 2048) != 2048 || memcmp(sec + 1, "CD001", 5) != 0) {
+        sceIoClose(fd);
+        return 0;
+    }
+    unsigned int root_lba = rd32le(sec + 156 + 2);
+    unsigned int root_size = rd32le(sec + 156 + 10);
+    unsigned int game_lba = 0, game_size = 0;
+    int is_dir = 0;
+    if (!iso_find(fd, root_lba, root_size, "PSP_GAME", &game_lba, &game_size, &is_dir) || !is_dir) {
+        sceIoClose(fd);
+        return 0;
+    }
+    int ok = 0;
+    for (int k = 0; k < 2 && !ok; k++) {
+        unsigned int flba = 0, fsize = 0;
+        int fdir = 0;
+        if (iso_find(fd, game_lba, game_size, names[k], &flba, &fsize, &fdir) &&
+            !fdir && fsize > 0) {
+            int w = 0, h = 0;
+            long long off = (long long)flba * 2048LL;
+            if (pm_png_decode_at(path, off, (int)fsize, &w, &h) == 0 && w > 0 && h > 0) {
+                art_w = w;
+                art_h = h;
+                ok = 1;
+            }
+        }
+    }
+    sceIoClose(fd);
+    return ok;
+}
+
+static void art_load(void)
+{
+    art_ok = 0;
+    art_w = art_h = 0;
+    if (!last_ok)
+        return;
+    if (last_iso) {
+        /* compressed CSO images are not supported here: no picture, panel only */
+        if (!strcasecmp(pm_ext(last_path), "iso"))
+            art_ok = art_from_iso(last_path);
+    } else {
+        art_ok = art_from_pbp(last_path);
+    }
+}
+
+/* ---------------- launch ---------------- */
 static int launch_game(const Game *g)
 {
     static char s_path[192];
@@ -167,6 +362,7 @@ static int launch_game(const Game *g)
     }
     strncpy(s_path, g->path, sizeof(s_path) - 1);
     s_path[sizeof(s_path) - 1] = 0;
+    save_last(s_path, g->name, g->iso);
     struct SceKernelLoadExecVSHParam param;
     memset(&param, 0, sizeof(param));
     param.size = sizeof(param);
@@ -190,7 +386,7 @@ static int launch_game(const Game *g)
     return -1;
 }
 
-static void launch_app(const char *dir)
+static void launch_app(const char *dir, const char *name)
 {
     static char s_path[160];
     static char s_argp[160];
@@ -205,6 +401,7 @@ static void launch_app(const char *dir)
         show_msg(pm_t("Нужна прошивка ARK-5.", "ARK-5 firmware is required."));
         return;
     }
+    save_last(s_path, (name && name[0]) ? name : dir, 0);
     sctrlSESetUmdFile("");
     sctrlSESetBootConfFileIndex(0);
     strcpy(s_argp, s_path);
@@ -229,19 +426,31 @@ static const char *wifi_text(int *on)
     return *on ? "WI-FI" : "WI-FI -";
 }
 
-static void free_space_str(char *out, int size)
+static long long free_space_mb(void)
 {
     unsigned int buf[5] = {0, 0, 0, 0, 0};
     unsigned int *pbuf = buf;
-    out[0] = 0;
     if (sceIoDevctl("ms0:", 0x02425818, &pbuf, sizeof(pbuf), NULL, 0) < 0)
-        return;
+        return -1;
     unsigned long long bytes = (unsigned long long)buf[1] * buf[3] * buf[4];
-    unsigned long long mb = bytes / (1024ULL * 1024ULL);
+    return (long long)(bytes / (1024ULL * 1024ULL));
+}
+
+static void format_mb(char *out, int size, long long mb)
+{
     if (mb >= 1024)
         snprintf(out, size, "%u.%uGB", (unsigned)(mb / 1024), (unsigned)((mb % 1024) * 10 / 1024));
     else
         snprintf(out, size, "%uMB", (unsigned)mb);
+}
+
+static void free_space_str(char *out, int size)
+{
+    long long mb = free_space_mb();
+    out[0] = 0;
+    if (mb < 0)
+        return;
+    format_mb(out, size, mb);
 }
 
 /* ---------------- drawing ---------------- */
@@ -283,37 +492,84 @@ static void draw_status(void)
     pm_gfx_text_right(258, 8, b, COL_TEXT);
 }
 
+/* centred line, cut to maxw pixels on a UTF-8 character boundary */
+static void draw_centered(int cx, int y, const char *s, int maxw, unsigned int col)
+{
+    char b[64];
+    int n = (int)strlen(s);
+    if (n > (int)sizeof(b) - 1)
+        n = (int)sizeof(b) - 1;
+    memcpy(b, s, (size_t)n);
+    b[n] = 0;
+    while (n > 0 && pm_gfx_text_width(b) > maxw) {
+        n--;
+        while (n > 0 && ((unsigned char)b[n] & 0xC0) == 0x80)
+            n--;
+        b[n] = 0;
+    }
+    pm_gfx_text(cx - pm_gfx_text_width(b) / 2, y, b, col);
+}
+
 static void draw_home(void)
 {
-    pm_gfx_text(10, 34, pm_t("ГЛАВНАЯ ПАНЕЛЬ", "HOME PANEL"), COL_DIM);
-    int tw = 86, gap = 6, x0 = (PM_W - (5 * tw + 4 * gap)) / 2, y = 96;
+    pm_gfx_text(10, 28, pm_t("ГЛАВНАЯ ПАНЕЛЬ", "HOME PANEL"), COL_DIM);
+    int base_sel = 0;
+    if (last_ok) {
+        base_sel = 1;
+        int x = 10, y = 42, w = PM_W - 20, h = 112;
+        int sel = (state == ST_HOME && sel_tile == 0);
+        pm_gfx_rect(x, y, w, h, COL_PANEL);
+        if (art_ok)
+            pm_gfx_image_cover(x, y, w, h, pm_png_pixels(), art_w, art_h, 35);
+        pm_gfx_frame(x, y, w, h, sel ? COL_ACCENT : COL_PANEL2);
+        if (sel)
+            pm_gfx_frame(x + 1, y + 1, w - 2, h - 2, COL_ACCENT);
+        const char *lab = pm_t("ПРОДОЛЖИТЬ", "CONTINUE");
+        int lw = pm_gfx_text_width_scale(lab, 2);
+        int lx = x + (w - lw) / 2;
+        pm_gfx_text_scale(lx + 1, y + 31, lab, COL_BG, 2);
+        pm_gfx_text_scale(lx, y + 30, lab, COL_TEXT, 2);
+        draw_centered(x + w / 2 + 1, y + 79, last_name, w - 20, COL_BG);
+        draw_centered(x + w / 2, y + 78, last_name, w - 20, COL_TEXT);
+    }
+    int y = last_ok ? 162 : 96;
+    int th = last_ok ? 64 : 84;
+    int tw = 86, gap = 6, x0 = (PM_W - (5 * tw + 4 * gap)) / 2;
     for (int i = 0; i < 5; i++) {
         int x = x0 + i * (tw + gap);
-        int sel = (state == ST_HOME && sel_tile == i);
-        pm_gfx_rect(x, y, tw, 84, sel ? COL_PANEL2 : COL_PANEL);
-        pm_gfx_frame(x, y, tw, 84, sel ? COL_ACCENT : COL_PANEL2);
+        int sel = (state == ST_HOME && sel_tile == i + base_sel);
+        pm_gfx_rect(x, y, tw, th, sel ? COL_PANEL2 : COL_PANEL);
+        pm_gfx_frame(x, y, tw, th, sel ? COL_ACCENT : COL_PANEL2);
         if (sel)
-            pm_gfx_frame(x + 1, y + 1, tw - 2, 82, COL_ACCENT);
+            pm_gfx_frame(x + 1, y + 1, tw - 2, th - 2, COL_ACCENT);
         const char *nm = tile_name(i);
         int w = pm_gfx_text_width(nm);
         if (w > tw - 8) {
-            /* long name: two lines */
+            /* long name: two lines, split on a UTF-8 character boundary */
             char l1[16], l2[16];
             int half = (int)strlen(nm) / 2;
-            memcpy(l1, nm, half); l1[half] = 0;
-            strcpy(l2, nm + half);
-            pm_gfx_text(x + (tw - pm_gfx_text_width(l1)) / 2, y + 32, l1, COL_TEXT);
-            pm_gfx_text(x + (tw - pm_gfx_text_width(l2)) / 2, y + 44, l2, COL_TEXT);
+            while (half > 0 && half < (int)strlen(nm) &&
+                   ((unsigned char)nm[half] & 0xC0) == 0x80)
+                half--;
+            if (half <= 0)
+                half = (int)strlen(nm);
+            if (half > (int)sizeof(l1) - 1)
+                half = (int)sizeof(l1) - 1;
+            memcpy(l1, nm, (size_t)half);
+            l1[half] = 0;
+            strncpy(l2, nm + half, sizeof(l2) - 1);
+            l2[sizeof(l2) - 1] = 0;
+            int ty = y + (th - 20) / 2;
+            pm_gfx_text(x + (tw - pm_gfx_text_width(l1)) / 2, ty, l1, COL_TEXT);
+            pm_gfx_text(x + (tw - pm_gfx_text_width(l2)) / 2, ty + 12, l2, COL_TEXT);
         } else {
-            pm_gfx_text(x + (tw - w) / 2, y + 38, nm, COL_TEXT);
+            pm_gfx_text(x + (tw - w) / 2, y + (th - 8) / 2, nm, COL_TEXT);
         }
     }
-    pm_gfx_text(10, PM_H - 18, pm_t("X - ОТКРЫТЬ   SELECT - ПАНЕЛЬ", "X - OPEN   SELECT - PANEL"), COL_DIM);
-    int bat = scePowerGetBatteryLifePercent();
+    pm_gfx_text(10, PM_H - 18, pm_t("X - ОТКРЫТЬ  SELECT - ПАНЕЛЬ  L - ШТОРКА", "X - OPEN  SELECT - PANEL  L - SHADE"), COL_DIM);
     char cpu[48];
     snprintf(cpu, sizeof(cpu), pm_t("%s %d МГц", "%s %d MHz"), pm_t("ЦП", "CPU"), scePowerGetCpuClockFrequencyInt());
     pm_gfx_text_right(470, PM_H - 18, cpu, COL_DIM);
-    (void)bat;
 }
 
 static void draw_games(void)
@@ -421,6 +677,7 @@ static void draw_ui(void)
         else draw_home();
         if (state == ST_QUICK) draw_quick();
         if (state == ST_MSG) draw_msg();
+        pm_shade_panel(&shade);
     }
     pm_gfx_end();
 }
@@ -439,6 +696,7 @@ static void reset_defaults(void)
     pm_cfg_set_int(&cfg, "volume", 20);
     pm_cfg_set_int(&cfg, "screen_mode", 0);
     pm_cfg_save(&cfg);
+    pm_gfx_set_dim(60);
 }
 
 static void quick_change(int dir)
@@ -449,10 +707,12 @@ static void quick_change(int dir)
         pm_cfg_save(&cfg);
         int r = pm_ark_setting_set("wpa2", v);
         pm_log("net.log", "launcher: wpa2=%d ark rc=%d", v, r);
-        if (r == 0)
+        if (r == 0) {
+            pm_cfg_set_int(&cfg, "wpa2_restart", 1);
+            pm_cfg_save(&cfg);
             show_msg(v ? pm_t("WI-FI WPA2: ВКЛ. ПЕРЕЗАГРУЗИТЕ PSP.", "WI-FI WPA2: ON. RESTART THE PSP.")
                        : pm_t("WI-FI WPA2: ВЫКЛ. ПЕРЕЗАГРУЗИТЕ PSP.", "WI-FI WPA2: OFF. RESTART THE PSP."));
-        else
+        } else
             show_msg(pm_t("НЕ УДАЛОСЬ ЗАПИСАТЬ SETTINGS.TXT ARK.", "COULD NOT WRITE ARK SETTINGS.TXT."));
     } else if (sel_quick == 1) {
         static const int sp[] = { 222, 266, 300, 333 };
@@ -470,6 +730,7 @@ static void quick_change(int dir)
         if (b > 100) b = 100;
         pm_cfg_set_int(&cfg, "brightness", b);
         pm_cfg_save(&cfg);
+        pm_gfx_set_dim(b);
     } else {
         sel_plugin = 0;
         state = ST_PLUGINS;
@@ -485,6 +746,16 @@ static void plugins_toggle(void)
     pm_plugins_save();
 }
 
+static void launch_continue(void)
+{
+    Game g;
+    memset(&g, 0, sizeof(g));
+    strncpy(g.path, last_path, sizeof(g.path) - 1);
+    strncpy(g.name, last_name, sizeof(g.name) - 1);
+    g.iso = last_iso;
+    launch_game(&g);
+}
+
 int main(int argc, char *argv[])
 {
     (void)argc; (void)argv;
@@ -496,6 +767,12 @@ int main(int argc, char *argv[])
     char lang[8] = "ru";
     pm_cfg_get_str(&cfg, "lang", lang, sizeof(lang));
     pm_i18n_set(lang);
+    pm_gfx_set_dim(pm_cfg_get_int(&cfg, "brightness", 60));
+    if (pm_cfg_get_int(&cfg, "wpa2_restart", 0)) {
+        /* this is a fresh start of the shell: the ARK setting is active now */
+        pm_cfg_set_int(&cfg, "wpa2_restart", 0);
+        pm_cfg_save(&cfg);
+    }
 
     int boot = read_int_file(PM_BOOT_CNT, 0);
     int recovery = boot >= 3;
@@ -515,12 +792,16 @@ int main(int argc, char *argv[])
     }
     pm_plugins_load();
     scan_games();
-    state = recovery ? ST_RECOVERY : ST_HOME;
+    pm_shade_init(&shade);
+    load_last();
+    if (!recovery)
+        art_load();
+    if (recovery)
+        state = ST_RECOVERY;   /* otherwise keep ST_MSG if a boot message was shown */
 
     unsigned int t_start = now_ms();
     unsigned int t_ok = 0, t_msg = 0;
     int boot_cleared = 0;
-    unsigned int last_sec = 0;
 
     for (;;) {
         PmInput in;
@@ -543,9 +824,25 @@ int main(int argc, char *argv[])
         if (msg_ttl > 0 && state != ST_RECOVERY) {
             if (t - t_msg > 33) { t_msg = t; msg_ttl--; }
         }
+
+        /* control shade (L): every screen except recovery and messages */
+        if (!recovery && state != ST_MSG) {
+            int was_open = shade.open;
+            const char *smsg = (msg_ttl > 0 && message[0]) ? message : NULL;
+            if (pm_shade_input(&shade, &in, smsg)) {
+                draw_ui();
+                continue;
+            }
+            if (was_open) {
+                /* the shade may have changed brightness or volume: reload config */
+                pm_cfg_load(&cfg);
+            }
+        }
+
         /* a message closes by itself after ~6 s, or on X/O */
         if (state == ST_MSG && (msg_ttl == 0 || (in.pressed & (PSP_CTRL_CIRCLE | PSP_CTRL_CROSS)))) {
-            state = ST_HOME;
+            state = msg_prev;
+            msg_ttl = 0;
         } else if (state == ST_MSG) {
             /* wait */
         } else if (state == ST_RECOVERY) {
@@ -558,6 +855,10 @@ int main(int argc, char *argv[])
                     pm_i18n_set("ru");
                     recovery = 0;
                     state = ST_HOME;
+                    msg_prev = ST_HOME;
+                    last_ok = 0;
+                    art_ok = 0;
+                    sel_tile = 0;
                     show_msg(pm_t("Настройки сброшены.", "Settings reset."));
                 } else if (sel_recovery == 1) {
                     write_int_file(PM_BOOT_CNT, 0);
@@ -593,16 +894,26 @@ int main(int argc, char *argv[])
                 launch_game(&games[sel_game]);
             if (in.pressed & PSP_CTRL_CIRCLE) state = ST_HOME;
         } else { /* ST_HOME */
-            if (in.pressed & PSP_CTRL_LEFT) sel_tile = (sel_tile + 4) % 5;
-            if (in.pressed & PSP_CTRL_RIGHT) sel_tile = (sel_tile + 1) % 5;
+            int nitems = last_ok ? 6 : 5;
+            if (sel_tile >= nitems)
+                sel_tile = 0;
+            if (in.pressed & PSP_CTRL_LEFT) sel_tile = (sel_tile + nitems - 1) % nitems;
+            if (in.pressed & PSP_CTRL_RIGHT) sel_tile = (sel_tile + 1) % nitems;
+            if (last_ok) {
+                if (in.pressed & PSP_CTRL_DOWN) sel_tile = sel_tile == 0 ? 1 : sel_tile;
+                if (in.pressed & PSP_CTRL_UP) sel_tile = 0;
+            }
             if (in.pressed & PSP_CTRL_SELECT) { sel_quick = 0; state = ST_QUICK; }
             if (in.pressed & PSP_CTRL_CROSS) {
-                if (sel_tile == 0) {
+                int tile = sel_tile - (last_ok ? 1 : 0);
+                if (tile < 0) {
+                    launch_continue();
+                } else if (tile == 0) {
                     scan_games();
                     sel_game = 0;
                     state = ST_GAMES;
                 } else {
-                    launch_app(TILES_APP[sel_tile]);
+                    launch_app(TILES_APP[tile], tile_name(tile));
                 }
             }
             if (in.pressed & PSP_CTRL_START) {
@@ -614,7 +925,6 @@ int main(int argc, char *argv[])
         /* redraw every frame (static UI, cheap); the status bar once a second is enough,
          * but full frames keep the code simple and the screen never tears */
         draw_ui();
-        (void)last_sec;
     }
     return 0;
 }

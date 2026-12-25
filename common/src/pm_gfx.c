@@ -12,6 +12,33 @@ static unsigned int __attribute__((aligned(64))) fbuf[2][PM_STRIDE * PM_H];
 static unsigned int *fb;
 static int back = 1;
 static int started;
+static int g_dim = 100;
+
+void pm_gfx_set_dim(int percent)
+{
+    if (percent < 10) percent = 10;
+    if (percent > 100) percent = 100;
+    g_dim = percent;
+}
+
+void pm_gfx_apply_saved_dim(void)
+{
+    PmConfig c;
+    pm_cfg_init(&c, PM_CONFIG_PATH);
+    if (pm_cfg_load(&c) == 0)
+        pm_gfx_set_dim(pm_cfg_get_int(&c, "brightness", 60));
+}
+
+static unsigned int dimmed(unsigned int c)
+{
+    if (g_dim >= 100)
+        return c;
+    unsigned int r = c & 0xFF, g = (c >> 8) & 0xFF, b = (c >> 16) & 0xFF;
+    r = r * (unsigned int)g_dim / 100;
+    g = g * (unsigned int)g_dim / 100;
+    b = b * (unsigned int)g_dim / 100;
+    return (c & 0xFF000000u) | (b << 16) | (g << 8) | r;
+}
 
 void pm_gfx_init(void)
 {
@@ -29,8 +56,9 @@ void pm_gfx_begin(unsigned int clear)
     if (started)
         sceDisplayWaitVblankStart();
     fb = fbuf[back];
+    clear = dimmed(clear) | 0xFF000000u;
     for (i = 0; i < PM_STRIDE * PM_H; i++)
-        fb[i] = clear | 0xFF000000u;
+        fb[i] = clear;
 }
 
 void pm_gfx_end(void)
@@ -50,6 +78,7 @@ void pm_gfx_rect(int x, int y, int w, int h, unsigned int color)
     if (y + h > PM_H) h = PM_H - y;
     if (w <= 0 || h <= 0 || !fb)
         return;
+    color = dimmed(color);
     for (j = 0; j < h; j++) {
         unsigned int *row = fb + (y + j) * PM_STRIDE + x;
         for (i = 0; i < w; i++)
@@ -116,6 +145,7 @@ void pm_gfx_text_scale(int x, int y, const char *s, unsigned int color, int scal
     int cx = x;
     if (!fb || scale < 1)
         return;
+    color = dimmed(color);
     while (*p && cx < PM_W) {
         unsigned int cp = pm_utf8_next(&p);
         const unsigned char *g;
@@ -138,4 +168,65 @@ void pm_gfx_text(int x, int y, const char *s, unsigned int color)
 void pm_gfx_text_right(int xr, int y, const char *s, unsigned int color)
 {
     pm_gfx_text(xr - pm_gfx_text_width(s), y, s, color);
+}
+
+void pm_gfx_image_cover(int x, int y, int w, int h, const unsigned int *src,
+                        int sw, int sh, int bright_percent)
+{
+    if (!fb || !src || sw <= 0 || sh <= 0 || w <= 0 || h <= 0)
+        return;
+    /* crop the source to the aspect ratio of the target rect (cover) */
+    int cw = sw, ch = sh, cx0 = 0, cy0 = 0;
+    long long lhs = (long long)sw * h, rhs = (long long)sh * w;
+    if (lhs > rhs) {
+        cw = (int)(rhs / h);
+        cx0 = (sw - cw) / 2;
+    } else if (lhs < rhs) {
+        ch = (int)(lhs / w);
+        cy0 = (sh - ch) / 2;
+    }
+    if (cw <= 0 || ch <= 0)
+        return;
+    int br = bright_percent * g_dim / 100;
+    if (br < 0) br = 0;
+    if (br > 100) br = 100;
+    int x0 = x < 0 ? 0 : x;
+    int y0 = y < 0 ? 0 : y;
+    int x1 = x + w > PM_W ? PM_W : x + w;
+    int y1 = y + h > PM_H ? PM_H : y + h;
+    /* integer stepping for the source row; no division in the pixel loop */
+    int ry = y0 - y;
+    int sy = cy0 + ry * ch / h;
+    int yacc = ry * ch % h;
+    for (int py = y0; py < y1; py++) {
+        if (sy < 0) sy = 0;
+        if (sy >= sh) sy = sh - 1;
+        const unsigned int *srow = src + sy * sw;
+        unsigned int *drow = fb + py * PM_STRIDE;
+        int rx = x0 - x;
+        int sx = cx0 + rx * cw / w;
+        int xacc = rx * cw % w;
+        for (int px = x0; px < x1; px++) {
+            unsigned int c = srow[sx];
+            xacc += cw;
+            while (xacc >= w) {
+                xacc -= w;
+                sx++;
+            }
+            if ((c >> 24) < 0x80)
+                continue;   /* transparent pixel: keep the pixel under it */
+            unsigned int r = c & 0xFF, g = (c >> 8) & 0xFF, b = (c >> 16) & 0xFF;
+            if (br < 100) {
+                r = r * (unsigned int)br / 100;
+                g = g * (unsigned int)br / 100;
+                b = b * (unsigned int)br / 100;
+            }
+            drow[px] = 0xFF000000u | (b << 16) | (g << 8) | r;
+        }
+        yacc += ch;
+        while (yacc >= h) {
+            yacc -= h;
+            sy++;
+        }
+    }
 }
