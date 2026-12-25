@@ -28,6 +28,8 @@ copy_app PSPMINFTP       ftp        pspmin_ftp
 
 need "$ROOT/plugins/pspmenu/pspmin_menu.prx"
 cp "$ROOT/plugins/pspmenu/pspmin_menu.prx" "$OUT/SEPLUGINS/pspmin_menu.prx"
+need "$ROOT/plugins/telemetry/pspmin_tel.prx"
+cp "$ROOT/plugins/telemetry/pspmin_tel.prx" "$OUT/SEPLUGINS/pspmin_tel.prx"
 
 cp -r "$ROOT/profile/SEPLUGINS/."  "$OUT/SEPLUGINS/"
 cp -r "$ROOT/profile/PSPMINIMAL/." "$OUT/PSPMINIMAL/"

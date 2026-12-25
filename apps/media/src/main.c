@@ -1,7 +1,7 @@
 /* PSP Minimal - media player.
  * Audio: MP3 (sceMp3), OGG Vorbis (stb_vorbis, public domain), WAV PCM 16-bit.
  * Video: MP4 (sceMpeg, H.264 video; the audio track of MP4 is not decoded).
- * Files: ms0:/MUSIC/*.mp3|ogg|wav and ms0:/VIDEO/*.mp4 */
+ * Files: MP3, OGG and WAV in ms0:/MUSIC; MP4 in ms0:/VIDEO */
 #include <string.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -474,17 +474,8 @@ static void draw(void)
                                         "X - PLAY   START - EXIT   MP4 - NO SOUND"), COL_DIM);
     } else if (state == ST_MSG) {
         pm_gfx_panel(20, 84, 440, 104, COL_PANEL2, msg_color);
-        char tmp[160];
-        strncpy(tmp, message, sizeof(tmp) - 1);
-        tmp[sizeof(tmp) - 1] = 0;
-        int len = (int)strlen(tmp);
-        for (int i = 0; i < 3 && i * 48 < len; i++) {
-            char l[50];
-            strncpy(l, tmp + i * 48, 48);
-            l[48] = 0;
-            pm_gfx_text(32, 100 + i * 18, l, COL_TEXT);
-        }
-        pm_gfx_text(32, 168, pm_t("X - ЗАКРЫТЬ", "X - CLOSE"), COL_DIM);
+        pm_gfx_text_wrap(32, 98, message, COL_TEXT, 416, 16, 4);
+        pm_gfx_text(32, 164, pm_t("X - ЗАКРЫТЬ", "X - CLOSE"), COL_DIM);
     }
     pm_gfx_end();
 }

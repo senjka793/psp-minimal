@@ -1,6 +1,6 @@
 # PSP Minimal - top level build (needs pspdev + psp-cfw-sdk; run in Docker if you have no toolchain)
 APPS    := launcher settings downloader overclock files media saves ftp
-PLUGINS := pspmenu
+PLUGINS := pspmenu telemetry
 
 all: common apps plugins
 

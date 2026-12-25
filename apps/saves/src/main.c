@@ -343,24 +343,20 @@ static void draw(void)
         pm_gfx_text(10, PM_H - 18, pm_t("ВВЕРХ/ВНИЗ - ВЫБОР   START - ВЫХОД", "UP/DOWN - SELECT   START - EXIT"), COL_DIM);
     }
     if (state == ST_CONFIRM) {
-        pm_gfx_panel(40, 96, 400, 80, COL_PANEL2, COL_ACCENT);
-        pm_gfx_text(56, 112, pm_t("ВОССТАНОВИТЬ СОХРАНЕНИЯ ИЗ КОПИИ?", "RESTORE SAVES FROM THE BACKUP?"), COL_TEXT);
-        pm_gfx_text(56, 132, backups[sel_bk], COL_DIM);
-        pm_gfx_text(150, 152, pm_t("НЕТ", "NO"), confirm_yes ? COL_DIM : COL_GOOD);
-        pm_gfx_text(300, 152, pm_t("ДА", "YES"), confirm_yes ? COL_WARN : COL_DIM);
+        pm_gfx_panel(40, 88, 400, 96, COL_PANEL2, COL_WARN);
+        pm_gfx_text(56, 100, pm_t("ВОССТАНОВИТЬ СОХРАНЕНИЯ ИЗ КОПИИ?", "RESTORE SAVES FROM THE BACKUP?"), COL_TEXT);
+        pm_gfx_text(56, 118, backups[sel_bk], COL_DIM);
+        if (confirm_yes)
+            pm_gfx_rect(292, 134, 80, 18, COL_PANEL2);
+        else
+            pm_gfx_rect(142, 134, 80, 18, COL_PANEL2);
+        pm_gfx_text(150, 139, confirm_yes ? "  НЕТ" : "> НЕТ", COL_WARN);
+        pm_gfx_text(300, 139, confirm_yes ? "> ДА" : "  ДА", COL_WARN);
+        pm_gfx_text(56, 164, pm_t("ВЛЕВО/ВПРАВО - ВЫБОР   X - ОК   O - ОТМЕНА", "LEFT/RIGHT - CHOOSE   X - OK   O - CANCEL"), COL_DIM);
     } else if (state == ST_MSG) {
         pm_gfx_panel(20, 84, 440, 104, COL_PANEL2, msg_color);
-        char tmp[240];
-        strncpy(tmp, message, sizeof(tmp) - 1);
-        tmp[sizeof(tmp) - 1] = 0;
-        int len = (int)strlen(tmp);
-        for (int i = 0; i < 3 && i * 52 < len; i++) {
-            char l[54];
-            strncpy(l, tmp + i * 52, 52);
-            l[52] = 0;
-            pm_gfx_text(32, 100 + i * 18, l, COL_TEXT);
-        }
-        pm_gfx_text(32, 168, pm_t("X - ЗАКРЫТЬ", "X - CLOSE"), COL_DIM);
+        pm_gfx_text_wrap(32, 98, message, COL_TEXT, 416, 16, 4);
+        pm_gfx_text(32, 164, pm_t("X - ЗАКРЫТЬ", "X - CLOSE"), COL_DIM);
     }
     pm_gfx_end();
 }

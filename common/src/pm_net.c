@@ -14,23 +14,34 @@
 #include <arpa/inet.h>
 #include "pspmin.h"
 
-static int net_inited;
+/* 0 = not loaded, 1 = loading now, 2 = ready */
+static volatile int net_inited;
+static volatile int net_rc;
 
 int pm_net_init(void)
 {
-    if (net_inited)
+    if (net_inited == 2)
         return 0;
+    if (net_inited == 1) {
+        /* the Wi-Fi check thread is loading the modules now: wait for it */
+        for (int i = 0; i < 400 && net_inited == 1; i++)
+            sceKernelDelayThread(50 * 1000);
+        return net_inited == 2 ? 0 : net_rc;
+    }
+    net_inited = 1;
     sceUtilityLoadNetModule(PSP_NET_MODULE_COMMON);
     sceUtilityLoadNetModule(PSP_NET_MODULE_INET);
     int r = sceNetInit(128 * 1024, 42, 4, 42, 4);
     if (r < 0) {
         pm_log("net.log", "sceNetInit rc=0x%08X", (unsigned)r);
+        net_rc = r;
+        net_inited = 0;
         return r;
     }
     sceNetInetInit();
     sceNetApctlInit(0x8000, 48);
     sceNetResolverInit();
-    net_inited = 1;
+    net_inited = 2;
     return 0;
 }
 
@@ -44,6 +55,12 @@ int pm_net_connect(void)
     if (sceWlanGetSwitchState() <= 0) {
         pm_log("net.log", "wlan switch is off");
         return -3;
+    }
+    {
+        /* the shade check may have connected the console already */
+        int st = 0;
+        if (net_inited == 2 && sceNetApctlGetState(&st) == 0 && st == 4)
+            return 0;
     }
     PmConfig cfg;
     pm_cfg_init(&cfg, PM_CONFIG_PATH);
@@ -82,16 +99,65 @@ int pm_net_connect(void)
     return -2;
 }
 
-/* ---- Wi-Fi status for the control shade ---- */
-static int wifi_req;      /* connect was already sent */
-static int wifi_seen;     /* APCTL left the idle state */
-static int wifi_inited;   /* net init was already tried in this check */
+/* ---- Wi-Fi status for the control shade ----
+ * The module load and the connect request run in a small worker thread, so the
+ * shade stays smooth. The 10 s timeout counts from the moment the connect
+ * request was sent, not from the moment the shade was opened. */
+static volatile int wifi_req;     /* 0 none, 1 starting, 2 request sent, 3 failed */
+static volatile int wifi_seen;    /* APCTL left the idle state */
+static volatile unsigned int wifi_t_req;
+static int wifi_prof;
+
+static int wifi_worker(SceSize args, void *argp)
+{
+    (void)args;
+    (void)argp;
+    if (pm_net_init() < 0) {
+        wifi_req = 3;
+        sceKernelExitDeleteThread(0);
+        return 0;
+    }
+    int r = sceNetApctlConnect(wifi_prof);
+    if (r < 0) {
+        /* already connecting or connected (the shade was reopened): not an error */
+        int st = 0;
+        if (sceNetApctlGetState(&st) == 0 && st > 0) {
+            wifi_t_req = net_ms();
+            wifi_seen = 1;
+            wifi_req = 2;
+        } else {
+            pm_log("net.log", "wifi check: connect prof=%d rc=0x%08X", wifi_prof, (unsigned)r);
+            wifi_req = 3;
+        }
+    } else {
+        wifi_t_req = net_ms();
+        wifi_req = 2;
+    }
+    sceKernelExitDeleteThread(0);
+    return 0;
+}
 
 void pm_net_wifi_check_start(void)
 {
-    wifi_req = 0;
+    if (wifi_req == 1)
+        return;   /* the previous start is still loading the modules */
     wifi_seen = 0;
-    wifi_inited = 0;
+    wifi_t_req = 0;
+    wifi_req = 0;
+    if (sceWlanGetSwitchState() <= 0)
+        return;
+    PmConfig cfg;
+    pm_cfg_init(&cfg, PM_CONFIG_PATH);
+    pm_cfg_load(&cfg);
+    wifi_prof = pm_cfg_get_int(&cfg, "wifi_profile", 1);
+    if (wifi_prof < 1 || wifi_prof > 9)
+        wifi_prof = 1;
+    wifi_req = 1;
+    SceUID th = sceKernelCreateThread("pm_wifi", wifi_worker, 0x25, 0x8000, 0, NULL);
+    if (th < 0)
+        wifi_req = 3;
+    else
+        sceKernelStartThread(th, 0, NULL);
 }
 
 int pm_net_wifi_check_poll(unsigned int elapsed_ms)
@@ -100,40 +166,20 @@ int pm_net_wifi_check_poll(unsigned int elapsed_ms)
         wifi_req = 0;
         return PM_WIFI_OFF;
     }
-    if (!wifi_inited) {
-        wifi_inited = 1;
-        if (pm_net_init() < 0)
-            return PM_WIFI_FAILED;
-    }
     int st = 0;
-    if (sceNetApctlGetState(&st) != 0)
+    if (net_inited == 2 && sceNetApctlGetState(&st) != 0)
         st = 0;
-    if (st == 4) {
-        wifi_req = 0;
+    if (st == 4)
         return PM_WIFI_CONNECTED;
-    }
+    if (wifi_req == 3)
+        return PM_WIFI_FAILED;
     if (st > 0)
         wifi_seen = 1;
-    else if (wifi_seen && wifi_req)
+    else if (wifi_seen && wifi_req == 2)
         return PM_WIFI_FAILED;   /* was connecting, then dropped */
-
-    if (!wifi_req && st == 0) {
-        PmConfig cfg;
-        pm_cfg_init(&cfg, PM_CONFIG_PATH);
-        pm_cfg_load(&cfg);
-        int prof = pm_cfg_get_int(&cfg, "wifi_profile", 1);
-        if (prof < 1 || prof > 9)
-            prof = 1;
-        int r = sceNetApctlConnect(prof);
-        if (r < 0) {
-            pm_log("net.log", "wifi check: connect prof=%d rc=0x%08X", prof, (unsigned)r);
-            wifi_req = 1;   /* do not retry every frame */
-            wifi_seen = 1;
-            return PM_WIFI_FAILED;
-        }
-        wifi_req = 1;
-    }
-    if (elapsed_ms >= 10000)
+    if (wifi_req == 2 && net_ms() - wifi_t_req >= 10000)
+        return PM_WIFI_FAILED;
+    if (wifi_req == 1 && elapsed_ms >= 15000)
         return PM_WIFI_FAILED;
     return PM_WIFI_CHECKING;
 }

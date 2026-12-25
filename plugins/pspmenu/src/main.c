@@ -31,6 +31,7 @@
 #include <psploadcore.h>
 #include <pspmodulemgr_kernel.h>
 #include <pspiofilemgr.h>
+#include <systemctrl.h>
 #include "pm_font_data.h"
 
 PSP_MODULE_INFO("PSPMinMenu", PSP_MODULE_KERNEL, 1, 0);
@@ -38,8 +39,8 @@ PSP_MODULE_INFO("PSPMinMenu", PSP_MODULE_KERNEL, 1, 0);
 #define SCR_W      480
 #define SCR_H      272
 #define OV_STRIDE  512
-#define PANEL_Y    180
-#define PANEL_H    92
+#define PANEL_Y    160
+#define PANEL_H    112
 #define OV_BYTES    (OV_STRIDE * SCR_H * 2)
 #define PANEL_BYTES (SCR_W * PANEL_H * 2)
 #define SHOT_BYTES  (OV_STRIDE * SCR_H * 2)
@@ -62,7 +63,8 @@ PSP_MODULE_INFO("PSPMinMenu", PSP_MODULE_KERNEL, 1, 0);
 #define BRIGHT_STEP    10
 #define VOLUME_MAX     30
 #define USER_BUTTONS   0xFFFF
-#define PNG_BLK        32768
+#define PNG_BLK        8192     /* 8 KB IDAT blocks: 24 KB less kernel RAM than 32 KB */
+#define CFG_BUF_SIZE   2600     /* config.cfg is ~1.3 KB and grows with app keys */
 
 /* ---------------- tiny helpers (kernel libc is not linked) ---------------- */
 static int k_len(const char *s) { int n = 0; while (s[n]) n++; return n; }
@@ -114,18 +116,23 @@ static int nsusp;
 static int lang_en;
 static int saved_brightness = 60;
 static int saved_volume = 20;
-static int saved_screen_mode;
 static int cur_bright = 60;
 static int cur_volume = -1;
 static int cfg_dirty;
 static int shot_pending;
+static volatile int fps_val;    /* game frames per second, measured while playing */
+
+#define STICK_LOW  72
+#define STICK_HIGH 184
+#define ITEM_COUNT 5
 
 static const char *T(const char *ru, const char *en) { return lang_en ? en : ru; }
 
 /* ---------------- config: ms0:/PSPMINIMAL/config.cfg ---------------- */
 static char cfg_path[64];
-static char cfg_buf[1536];
+static char cfg_buf[CFG_BUF_SIZE];
 static int cfg_len;
+static int cfg_ok;   /* the whole file fits: safe to rewrite */
 
 static int cfg_get_int(const char *key, int def)
 {
@@ -171,15 +178,19 @@ static void cfg_load(void)
 {
     k_cpy(cfg_path, "ms0:/PSPMINIMAL/config.cfg");
     cfg_len = 0;
+    cfg_ok = 0;
     cfg_buf[0] = 0;
     SceUID fd = sceIoOpen(cfg_path, PSP_O_RDONLY, 0);
-    if (fd < 0)
+    if (fd < 0) {
+        cfg_ok = 1;   /* no file yet: an empty buffer may be written */
         return;
+    }
     int n = sceIoRead(fd, cfg_buf, sizeof(cfg_buf) - 1);
     sceIoClose(fd);
     if (n < 0) n = 0;
     cfg_buf[n] = 0;
     cfg_len = n;
+    cfg_ok = n < (int)sizeof(cfg_buf) - 1;
 }
 
 static void cfg_write(void)
@@ -195,7 +206,7 @@ static void cfg_write(void)
 /* Replaces "key=..." or appends it; all other lines are kept as they are. */
 static void cfg_set_int(const char *key, int value)
 {
-    static char tmp[1536];
+    static char tmp[CFG_BUF_SIZE];
     char vb[16];
     int klen = k_len(key), n = 0, done = 0;
     const char *p = cfg_buf;
@@ -282,10 +293,8 @@ static int copy_game_frame(void)
         return 0;
     if (bw < SCR_W)
         bw = SCR_W;
-    for (int i = 0; i < OV_STRIDE * SCR_H; i++) {
-        ov_draw[i] = 0;
-        shot_buf[i] = 0;
-    }
+    /* the 480 visible columns are written below; the 32 padding columns of the
+     * 512 stride are never shown, so they are not cleared */
     for (int y = 0; y < SCR_H; y++) {
         for (int x = 0; x < SCR_W; x++) {
             unsigned int r = 0, g = 0, b = 0;
@@ -431,7 +440,6 @@ typedef struct {
     int sel;
     int bright;
     int volume;        /* -1: system volume API is not available */
-    int screen_mode;   /* 0 stretch, 1 keep aspect, 2 original */
     int off;           /* screen is off */
     int confirm;       /* quit dialog */
     int confirm_yes;
@@ -439,8 +447,54 @@ typedef struct {
     int warn;          /* video or recording may be running */
 } Menu;
 
-static const char *ITEM_RU[6] = { "ЯРКОСТЬ", "ГРОМКОСТЬ", "ЭКРАН", "РЕЖИМ ЭКРАНА", "СКРИНШОТ", "ВЫХОД ИЗ ИГРЫ" };
-static const char *ITEM_EN[6] = { "BRIGHTNESS", "VOLUME", "SCREEN", "SCREEN MODE", "SCREENSHOT", "QUIT GAME" };
+static const char *ITEM_RU[ITEM_COUNT] = { "ЯРКОСТЬ", "ГРОМКОСТЬ", "ЭКРАН", "СКРИНШОТ", "ВЫХОД ИЗ ИГРЫ" };
+static const char *ITEM_EN[ITEM_COUNT] = { "BRIGHTNESS", "VOLUME", "SCREEN", "SCREENSHOT", "QUIT GAME" };
+
+static int cpu_mhz_now(void)
+{
+    if (linked((void *)sctrlHENGetSpeed)) {
+        u32 s = sctrlHENGetSpeed();
+        if (s >= 100 && s <= 400)
+            return (int)s;
+    }
+    return scePowerGetCpuClockFrequencyInt();
+}
+
+/* small stats window at the bottom of the panel: FPS, clocks, temperature */
+static void draw_stats(void)
+{
+    char b[96];
+    int temp = -1;
+    if (linked((void *)scePowerGetBatteryTemp))
+        temp = scePowerGetBatteryTemp();
+    int bat = scePowerGetBatteryLifePercent();
+    k_cpy(b, "FPS ");
+    k_cat_int(b, fps_val);
+    k_cat(b, T("  ЦП ", "  CPU "));
+    k_cat_int(b, cpu_mhz_now());
+    k_cat(b, T("  ШИНА ", "  BUS "));
+    k_cat_int(b, scePowerGetBusClockFrequencyInt());
+    k_cat(b, T("  ТЕМП ", "  TEMP "));
+    if (temp > 0) {
+        k_cat_int(b, temp);
+        k_cat(b, "C");
+    } else {
+        k_cat(b, "-");
+    }
+    k_cat(b, T("  БАТ ", "  BAT "));
+    if (bat >= 0) {
+        k_cat_int(b, bat);
+        k_cat(b, "%");
+    } else {
+        k_cat(b, "-");
+    }
+    ptr_rect(4, 88, SCR_W - 8, 19, C_PANEL);
+    ptr_rect(4, 88, SCR_W - 8, 1, C_ACCENT);
+    ptr_rect(4, 106, SCR_W - 8, 1, C_ACCENT);
+    ptr_rect(4, 88, 1, 19, C_ACCENT);
+    ptr_rect(SCR_W - 5, 88, 1, 19, C_ACCENT);
+    ptr_text(10, 94, b, C_TEXT);
+}
 
 static void panel_draw(const Menu *m)
 {
@@ -452,14 +506,19 @@ static void panel_draw(const Menu *m)
     if (m->confirm) {
         ptr_text(12, 22, T("ВЫЙТИ ИЗ ИГРЫ?", "QUIT THE GAME?"), C_TEXT);
         ptr_text(12, 40, T("НЕСОХРАНЁННЫЙ ПРОГРЕСС БУДЕТ ПОТЕРЯН.", "UNSAVED PROGRESS WILL BE LOST."), C_DIM);
-        ptr_text(170, 62, T("НЕТ", "NO"), m->confirm_yes ? C_DIM : C_GOOD);
-        ptr_text(290, 62, T("ДА", "YES"), m->confirm_yes ? C_WARN : C_DIM);
-        ptr_rect(m->confirm_yes ? 290 : 170, 74, 20, 2, m->confirm_yes ? C_WARN : C_GOOD);
+        if (m->confirm_yes)
+            ptr_rect(286, 57, 90, 18, C_SEL);
+        else
+            ptr_rect(152, 57, 90, 18, C_SEL);
+        /* cancel and confirm are both red: the border tells the warning */
+        ptr_text(160, 62, m->confirm_yes ? "  НЕТ" : "> НЕТ", C_WARN);
+        ptr_text(292, 62, m->confirm_yes ? "> ДА" : "  ДА", C_WARN);
         ptr_text(6, 80, T("ВЛЕВО/ВПРАВО - ВЫБОР  X - ОК  O - ОТМЕНА", "LEFT/RIGHT - CHOOSE  X - OK  O - CANCEL"), C_DIM);
+        draw_stats();
         return;
     }
 
-    for (int i = 0; i < 6; i++) {
+    for (int i = 0; i < ITEM_COUNT; i++) {
         int col = i / 3, row = i % 3;
         int x = 8 + col * 238, y = 22 + row * 20;
         char v[40];
@@ -476,9 +535,6 @@ static void panel_draw(const Menu *m)
         } else if (i == 2) {
             k_cpy(v, T("ВЫКЛЮЧИТЬ", "TURN OFF"));
         } else if (i == 3) {
-            k_cpy(v, m->screen_mode == 0 ? T("РАСТЯНУТЬ", "STRETCH")
-                    : m->screen_mode == 1 ? T("ПРОПОРЦИИ", "ASPECT") : T("ОРИГИНАЛ", "ORIGINAL"));
-        } else if (i == 4) {
             k_cpy(v, m->shot_marked ? T("БУДЕТ СОХРАНЁН", "WILL BE SAVED") : T("СНЯТЬ", "CAPTURE"));
         } else {
             k_cpy(v, T("ВЫЙТИ", "QUIT"));
@@ -486,11 +542,12 @@ static void panel_draw(const Menu *m)
         ptr_text_right(x + 222, y, v, i == m->sel ? C_ACCENT : C_DIM);
     }
     if (m->warn)
-        ptr_text(6, 82, T("ВИДЕО/ЗАПИСЬ: ПАУЗА МОЖЕТ ПОВРЕДИТЬ РОЛИК",
+        ptr_text(6, 78, T("ВИДЕО/ЗАПИСЬ: ПАУЗА МОЖЕТ ПОВРЕДИТЬ РОЛИК",
                           "VIDEO/RECORDING: PAUSE MAY HURT THE CLIP"), C_WARN);
     else
-        ptr_text(6, 82, T("ВВЕРХ/ВНИЗ - ВЫБОР  ВЛЕВО/ВПРАВО - ЗНАЧЕНИЕ  X - ДЕЙСТВИЕ",
+        ptr_text(6, 78, T("ВВЕРХ/ВНИЗ - ВЫБОР  ВЛЕВО/ВПРАВО - ЗНАЧЕНИЕ  X - ДЕЙСТВИЕ",
                           "UP/DOWN - SELECT  LEFT/RIGHT - VALUE  X - ACTION"), C_DIM);
+    draw_stats();
 }
 
 /* ---------------- pause / resume ---------------- */
@@ -575,13 +632,19 @@ static int media_busy(void)
     return 0;
 }
 
+/* buttons plus the analog nub as LEFT/RIGHT/UP/DOWN */
 static u32 pad_now(void)
 {
     SceCtrlData pad;
     k_zero(&pad, sizeof(pad));
     if (sceCtrlPeekBufferPositive(&pad, 1) <= 0)
         return 0;
-    return pad.Buttons;
+    u32 b = pad.Buttons;
+    if (pad.Lx < STICK_LOW) b |= PSP_CTRL_LEFT;
+    else if (pad.Lx > STICK_HIGH) b |= PSP_CTRL_RIGHT;
+    if (pad.Ly < STICK_LOW) b |= PSP_CTRL_UP;
+    else if (pad.Ly > STICK_HIGH) b |= PSP_CTRL_DOWN;
+    return b;
 }
 
 /* ---------------- screenshot: PNG, RGB888, zlib stored blocks ---------------- */
@@ -735,7 +798,6 @@ static int run_menu(void)
     m.sel = 0;
     m.bright = cur_bright > 0 ? clamp_b(cur_bright) : 60;
     m.volume = cur_volume;
-    m.screen_mode = saved_screen_mode;
     m.warn = media_busy();
     unsigned t_warn = now_ms();
 
@@ -766,6 +828,8 @@ static int run_menu(void)
     u32 last = pad_now();
     unsigned t_act = now_ms();
     int act = -1;
+    int hold_dir = 0;
+    unsigned hold_next = 0;
 
     while (act < 0) {
         sceDisplayWaitVblankStart();
@@ -775,6 +839,10 @@ static int run_menu(void)
         u32 b = pad_now(), pr = b & ~last;
         unsigned t = now_ms();
         last = b;
+        int dir = ((b & PSP_CTRL_LEFT) && !(b & PSP_CTRL_RIGHT)) ? -1
+                : ((b & PSP_CTRL_RIGHT) && !(b & PSP_CTRL_LEFT)) ? 1 : 0;
+        if (!dir)
+            hold_dir = 0;
         if (m.warn && t - t_warn > 2500) {
             m.warn = 0;
             panel_draw(&m);
@@ -813,31 +881,41 @@ static int run_menu(void)
             }
         } else {
             int changed = 0;
-            int d = (pr & PSP_CTRL_LEFT) ? -1 : (pr & PSP_CTRL_RIGHT) ? 1 : 0;
-            if (pr & PSP_CTRL_UP) { m.sel = (m.sel + 5) % 6; changed = 1; }
-            if (pr & PSP_CTRL_DOWN) { m.sel = (m.sel + 1) % 6; changed = 1; }
-            if (d && m.sel == 0) {
-                int nb = clamp_b(m.bright + d * BRIGHT_STEP);
-                if (nb != m.bright) {
-                    m.bright = nb;
-                    set_brightness(nb);
-                    changed = 1;
+            if (pr & PSP_CTRL_UP) { m.sel = (m.sel + ITEM_COUNT - 1) % ITEM_COUNT; changed = 1; hold_dir = 0; }
+            if (pr & PSP_CTRL_DOWN) { m.sel = (m.sel + 1) % ITEM_COUNT; changed = 1; hold_dir = 0; }
+            /* brightness and volume: tap to step, hold to repeat */
+            if (dir && (m.sel == 0 || m.sel == 1)) {
+                int fire = 0;
+                if (hold_dir != dir) {
+                    hold_dir = dir;
+                    fire = 1;
+                    hold_next = t + 400;
+                } else if ((int)(t - hold_next) >= 0) {
+                    fire = 1;
+                    hold_next = t + 80;
                 }
-            }
-            if (d && m.sel == 1 && m.volume >= 0) {
-                int nv = m.volume + d;
-                if (nv < 0) nv = 0;
-                if (nv > VOLUME_MAX) nv = VOLUME_MAX;
-                if (nv != m.volume) {
-                    m.volume = nv;
-                    if (linked((void *)sceImposeSetParam))
-                        sceImposeSetParam(PSP_IMPOSE_MAIN_VOLUME, nv);
-                    changed = 1;
+                if (fire && m.sel == 0) {
+                    int nb = clamp_b(m.bright + dir * BRIGHT_STEP);
+                    if (nb != m.bright) {
+                        m.bright = nb;
+                        set_brightness(nb);
+                        changed = 1;
+                    }
+                } else if (fire && m.volume >= 0) {
+                    int nv = m.volume + dir;
+                    if (nv < 0) nv = 0;
+                    if (nv > VOLUME_MAX) nv = VOLUME_MAX;
+                    if (nv != m.volume) {
+                        m.volume = nv;
+                        if (linked((void *)sceImposeSetParam))
+                            sceImposeSetParam(PSP_IMPOSE_MAIN_VOLUME, nv);
+                        changed = 1;
+                    }
                 }
-            }
-            if (d && m.sel == 3) {
-                m.screen_mode = (m.screen_mode + d + 3) % 3;
-                changed = 1;
+                if (fire)
+                    changed = 1;
+            } else if (dir) {
+                hold_dir = 0;
             }
             if (pr & PSP_CTRL_CROSS) {
                 if (m.sel == 2) {
@@ -846,18 +924,15 @@ static int run_menu(void)
                     set_brightness(0);
                     changed = 0;
                 } else if (m.sel == 3) {
-                    m.screen_mode = (m.screen_mode + 1) % 3;
-                    changed = 1;
-                } else if (m.sel == 4) {
                     m.shot_marked = 1;
                     shot_pending = 1;
                     changed = 1;
-                } else if (m.sel == 5) {
+                } else if (m.sel == 4) {
                     m.confirm = 1;
                     m.confirm_yes = 0;
                     changed = 1;
                 }
-                /* sel 0: value changes live; sel 1 without API: hint "SIDE KEYS" is shown */
+                /* sel 0/1: value changes live; sel 1 without API: hint "SIDE KEYS" is shown */
             }
             if (pr & PSP_CTRL_CIRCLE)
                 act = ACT_RESUME;
@@ -889,7 +964,6 @@ static int run_menu(void)
 
     if (m.bright != cur_bright) { cur_bright = m.bright; saved_brightness = m.bright; cfg_dirty = 1; }
     if (m.volume >= 0 && m.volume != cur_volume) { cur_volume = m.volume; cfg_dirty = 1; }
-    if (m.screen_mode != saved_screen_mode) { saved_screen_mode = m.screen_mode; cfg_dirty = 1; }
     return act;
 }
 
@@ -897,11 +971,15 @@ static int run_menu(void)
 static void after_menu(void)
 {
     if (cfg_dirty) {
-        cfg_set_int("brightness", cur_bright);
-        if (cur_volume >= 0)
-            cfg_set_int("volume", cur_volume);
-        cfg_set_int("screen_mode", saved_screen_mode);
-        cfg_write();
+        /* reload first: an app or the telemetry plugin may have changed other
+         * keys while the game was running; never write a stale buffer back */
+        cfg_load();
+        if (cfg_ok) {
+            cfg_set_int("brightness", cur_bright);
+            if (cur_volume >= 0)
+                cfg_set_int("volume", cur_volume);
+            cfg_write();
+        }
         cfg_dirty = 0;
     }
     if (shot_pending) {
@@ -975,9 +1053,6 @@ static int main_thread(SceSize args, void *argp)
         lang_en = (lg[0] == 'e' || lg[0] == 'E');
         saved_brightness = cfg_get_int("brightness", 60);
         saved_volume = cfg_get_int("volume", 20);
-        saved_screen_mode = cfg_get_int("screen_mode", 0);
-        if (saved_screen_mode < 0 || saved_screen_mode > 2)
-            saved_screen_mode = 0;
     }
     {
         int b = get_brightness();
@@ -1007,15 +1082,41 @@ static int main_thread(SceSize args, void *argp)
     if (armed && sceImposeSetHomePopup(0) < 0)
         armed = 0;
 
+    /* the analog nub is used for the menu too (some games use digital mode) */
+    if (linked((void *)sceCtrlSetSamplingMode))
+        sceCtrlSetSamplingMode(PSP_CTRL_MODE_ANALOG);
+
     u32 last = pad_now();
     int home_down = 0, ignore_home = 0;
     unsigned t_home = 0, t_popup = now_ms(), t_boot = t_popup;
     int b_applied = 0;
+    static void *fb_prev;
+    unsigned t_fps = t_popup, fps_frames = 0;
 
     for (;;) {
-        sceKernelDelayThread(20000);
+        sceKernelDelayThread(10000);
         unsigned t = now_ms();
         u32 b = pad_now(), pr = b & ~last;
+
+        /* FPS estimate: count framebuffer switches while the game runs */
+        if (in_menu) {
+            t_fps = t;
+            fps_frames = 0;
+        } else {
+            void *fb = 0;
+            int bw = 0, fmt = 0;
+            if (sceDisplayGetFrameBuf(&fb, &bw, &fmt, PSP_DISPLAY_SETBUF_IMMEDIATE) == 0 && fb) {
+                if (fb != fb_prev) {
+                    fb_prev = fb;
+                    fps_frames++;
+                }
+            }
+            if (t - t_fps >= 1000) {
+                fps_val = (int)(fps_frames * 1000 / (t - t_fps));
+                fps_frames = 0;
+                t_fps = t;
+            }
+        }
 
         /* re-apply the saved brightness once the game has settled */
         if (!b_applied && t - t_boot > 2500) {

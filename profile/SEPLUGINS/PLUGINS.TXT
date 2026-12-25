@@ -2,6 +2,9 @@
 # Do not remove lines other tools added. The Settings app edits the on/off field.
 # In-game PS menu (TZ 4.6):
 game, ms0:/SEPLUGINS/pspmin_menu.prx, on
+# Telemetry card in games: FPS, CPU load, clocks, battery temperature.
+# L + R + SELECT held 1 s switches the card on/off (saved as "telemetry" in config.cfg).
+game, ms0:/SEPLUGINS/pspmin_tel.prx, on
 # Optional: wpa2psp.prx is only needed for PRO CFW; ARK-5 has WPA2 built in.
 # Add this line yourself if you use the separate plugin:
 # vsh, ms0:/SEPLUGINS/wpa2psp.prx, off

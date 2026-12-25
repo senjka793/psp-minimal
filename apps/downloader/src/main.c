@@ -134,25 +134,18 @@ static void draw(void)
             snprintf(b, sizeof(b), "%ld KB", dl_done / 1024);
         }
         pm_gfx_text(12, 140, b, COL_TEXT);
-        if (paused)
-            pm_gfx_text(12, 164, pm_t("ПАУЗА. SELECT - ПРОДОЛЖИТЬ, O - ОТМЕНА",
-                                      "PAUSED. SELECT - RESUME, O - CANCEL"), COL_ACCENT);
-        else
-            pm_gfx_text(12, 164, pm_t("SELECT - ПАУЗА   O - ОТМЕНА", "SELECT - PAUSE   O - CANCEL"), COL_DIM);
+        if (paused) {
+            pm_gfx_text(12, 164, pm_t("ПАУЗА. SELECT - ПРОДОЛЖИТЬ", "PAUSED. SELECT - RESUME"), COL_ACCENT);
+            pm_gfx_text_right(468, 164, pm_t("O - ОТМЕНА", "O - CANCEL"), COL_WARN);
+        } else {
+            pm_gfx_text(12, 164, pm_t("SELECT - ПАУЗА", "SELECT - PAUSE"), COL_DIM);
+            pm_gfx_text_right(468, 164, pm_t("O - ОТМЕНА", "O - CANCEL"), COL_WARN);
+        }
         pm_gfx_text(12, PM_H - 18, pm_t("НЕ ВЫКЛЮЧАЙТЕ PSP", "DO NOT POWER OFF"), COL_DIM);
     } else if (state == ST_MSG) {
         pm_gfx_panel(20, 84, 440, 104, COL_PANEL2, msg_color);
-        char tmp[240];
-        strncpy(tmp, msg, sizeof(tmp) - 1);
-        tmp[sizeof(tmp) - 1] = 0;
-        int len = (int)strlen(tmp);
-        for (int i = 0; i < 3 && i * 52 < len; i++) {
-            char l[54];
-            strncpy(l, tmp + i * 52, 52);
-            l[52] = 0;
-            pm_gfx_text(32, 100 + i * 18, l, COL_TEXT);
-        }
-        pm_gfx_text(32, 168, pm_t("X - ЗАКРЫТЬ", "X - CLOSE"), COL_DIM);
+        pm_gfx_text_wrap(32, 98, msg, COL_TEXT, 416, 16, 4);
+        pm_gfx_text(32, 162, pm_t("X - ЗАКРЫТЬ", "X - CLOSE"), COL_DIM);
     } else {
         int n = 0;
         while (pm_catalog_get(n)) n++;
@@ -437,8 +430,6 @@ int main(int argc, char *argv[])
                     int r = do_download(sel);
                     if (r == 0)
                         queued[sel] = 0;
-                    if (state == ST_MSG)
-                        state = ST_MSG;
                 } else {
                     do_update_check();
                 }

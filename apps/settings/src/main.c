@@ -1,5 +1,5 @@
 /* PSP Minimal - settings: shell language, Wi-Fi WPA2 switch, brightness, volume,
- * screen mode, apps, plugins, Wi-Fi info page, log viewer, PSP system settings
+ * apps, plugins, Wi-Fi info page, log viewer, PSP system settings
  * (language, nickname, time zone, daylight saving, date/time format, X/O button). */
 #include <string.h>
 #include <stdio.h>
@@ -25,7 +25,7 @@ PSP_MAIN_THREAD_ATTR(PSP_THREAD_ATTR_USER | PSP_THREAD_ATTR_VFPU);
 #define COL_WARN   PM_COLOR(255, 96, 96)
 
 enum {
-    IT_LANG, IT_WIFI, IT_BRIGHT, IT_VOLUME, IT_SCREEN, IT_SAVES, IT_FTP, IT_PLUGINS, IT_WIFI_INFO,
+    IT_LANG, IT_WIFI, IT_BRIGHT, IT_VOLUME, IT_SAVES, IT_FTP, IT_PLUGINS, IT_WIFI_INFO,
     IT_LOGS, IT_SYS_LANG, IT_SYS_NICK, IT_SYS_TZ, IT_SYS_DST, IT_SYS_DATE, IT_SYS_TIME, IT_SYS_BTN,
     IT_COUNT
 };
@@ -138,12 +138,6 @@ static void change(int dir)
         if (v < 0) v = 0;
         if (v > 30) v = 30;
         pm_cfg_set_int(&cfg, "volume", v);
-        pm_cfg_save(&cfg);
-    } else if (sel == IT_SCREEN) {
-        int m = pm_cfg_get_int(&cfg, "screen_mode", 0) + dir;
-        if (m < 0) m = 2;
-        if (m > 2) m = 0;
-        pm_cfg_set_int(&cfg, "screen_mode", m);
         pm_cfg_save(&cfg);
     } else if (sel == IT_SYS_LANG) {
         int cur = sys_get_int(PSP_SYSTEMPARAM_ID_INT_LANGUAGE, PSP_SYSTEMPARAM_LANGUAGE_ENGLISH);
@@ -323,11 +317,7 @@ static void item_value(int i, char *val, int size)
         snprintf(val, size, "%d%%", pm_cfg_get_int(&cfg, "brightness", 60));
     else if (i == IT_VOLUME)
         snprintf(val, size, "%d / 30", pm_cfg_get_int(&cfg, "volume", 20));
-    else if (i == IT_SCREEN) {
-        int m = pm_cfg_get_int(&cfg, "screen_mode", 0);
-        snprintf(val, size, "%s", m == 0 ? pm_t("РАСТЯНУТЬ", "STRETCH")
-                                  : m == 1 ? pm_t("ПРОПОРЦИИ", "ASPECT") : pm_t("ОРИГИНАЛ", "ORIGINAL"));
-    } else if (i == IT_SAVES || i == IT_FTP || i == IT_PLUGINS || i == IT_WIFI_INFO || i == IT_LOGS)
+    else if (i == IT_SAVES || i == IT_FTP || i == IT_PLUGINS || i == IT_WIFI_INFO || i == IT_LOGS)
         snprintf(val, size, ">");
     else if (i == IT_SYS_LANG) {
         int v = sys_get_int(PSP_SYSTEMPARAM_ID_INT_LANGUAGE, PSP_SYSTEMPARAM_LANGUAGE_ENGLISH);
@@ -360,12 +350,12 @@ static void item_value(int i, char *val, int size)
 static void draw_main(void)
 {
     static const char *keys[IT_COUNT] = {
-        "ЯЗЫК", "WI-FI WPA2", "ЯРКОСТЬ", "ГРОМКОСТЬ", "РЕЖИМ ЭКРАНА", "СОХРАНЕНИЯ", "FTP И ВЕБ",
+        "ЯЗЫК", "WI-FI WPA2", "ЯРКОСТЬ", "ГРОМКОСТЬ", "СОХРАНЕНИЯ", "FTP И ВЕБ",
         "ПЛАГИНЫ", "О WI-FI", "ЛОГИ", "ЯЗЫК PSP", "ИМЯ КОНСОЛИ", "ЧАСОВОЙ ПОЯС",
         "ЛЕТНЕЕ ВРЕМЯ", "ФОРМАТ ДАТЫ", "ФОРМАТ ВРЕМЕНИ", "КНОПКИ X/O"
     };
     static const char *ens[IT_COUNT] = {
-        "LANGUAGE", "WI-FI WPA2", "BRIGHTNESS", "VOLUME", "SCREEN MODE", "SAVES", "FTP AND WEB",
+        "LANGUAGE", "WI-FI WPA2", "BRIGHTNESS", "VOLUME", "SAVES", "FTP AND WEB",
         "PLUGINS", "ABOUT WI-FI", "LOGS", "PSP LANGUAGE", "PSP NICKNAME", "TIME ZONE",
         "DAYLIGHT SAVING", "DATE FORMAT", "TIME FORMAT", "X/O BUTTONS"
     };
@@ -494,8 +484,8 @@ static void draw(void)
     else if (state == ST_LOG_VIEW) draw_log_view();
     else draw_wifi_info();
     if (state == ST_MSG) {
-        pm_gfx_panel(60, 110, 360, 44, COL_PANEL2, COL_ACCENT);
-        pm_gfx_text(72, 128, message, COL_TEXT);
+        pm_gfx_panel(30, 96, 420, 80, COL_PANEL2, COL_ACCENT);
+        pm_gfx_text_wrap(42, 110, message, COL_TEXT, 396, 16, 4);
     }
     pm_shade_panel(&shade);
     pm_gfx_end();
@@ -512,7 +502,6 @@ int main(int argc, char *argv[])
         pm_cfg_set_int(&cfg, "wifi_on", 1);
         pm_cfg_set_int(&cfg, "brightness", 60);
         pm_cfg_set_int(&cfg, "volume", 20);
-        pm_cfg_set_int(&cfg, "screen_mode", 0);
         pm_cfg_save(&cfg);
     }
     char lang[8] = "ru";

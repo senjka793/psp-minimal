@@ -101,6 +101,10 @@ void pm_gfx_text_scale(int x, int y, const char *s, unsigned int color, int scal
 void pm_gfx_text_right(int xr, int y, const char *s, unsigned int color);
 int  pm_gfx_text_width(const char *s);
 int  pm_gfx_text_width_scale(const char *s, int scale);
+/* Draw text wrapped to max_w pixels, on UTF-8 boundaries and at spaces where
+ * possible. Returns the number of lines drawn (at most max_lines). */
+int  pm_gfx_text_wrap(int x, int y, const char *s, unsigned int color,
+                      int max_w, int line_h, int max_lines);
 /* draw a PM_COLOR image scaled to cover the rect (centre crop).
  * bright_percent 0..100 dims the image; transparent pixels are skipped. */
 void pm_gfx_image_cover(int x, int y, int w, int h, const unsigned int *src,
@@ -135,6 +139,12 @@ typedef struct PmShade {
     long long mb;
     int nnotices, none;
     char notices[4][72];
+    char msg[72];             /* notice text given by the app when opened */
+    unsigned int wifi_retry;  /* retry time after PM_WIFI_FAILED */
+    int hold_dir;             /* -1/1: LEFT/RIGHT is held, 0: not held */
+    unsigned int hold_next;   /* next hold repeat time (ms) */
+    int cfg_dirty;            /* brightness/volume changed, not saved yet */
+    unsigned int cfg_t;       /* time of the last change (ms) */
 } PmShade;
 
 void pm_shade_init(PmShade *s);
@@ -145,6 +155,10 @@ void pm_shade_init(PmShade *s);
 int  pm_shade_input(PmShade *s, PmInput *in, const char *msg);
 void pm_shade_panel(PmShade *s);   /* sliding panel only: call inside pm_gfx_begin/end */
 void pm_shade_frame(PmShade *s);   /* full screen: begin, panel, end */
+
+/* ---- CPU clock (PSP: 222..333 safe, above 333 via ARK) ---- */
+void pm_power_set_cpu(int mhz);
+int  pm_power_get_cpu(void);
 
 /* ---- PNG image decode: 8-bit, non-interlaced (grey, RGB, palette, grey+alpha, RGBA) ----
  * Decodes one image at a time into a static pixel buffer (max 480x272).

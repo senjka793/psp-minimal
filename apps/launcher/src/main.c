@@ -33,11 +33,12 @@ PSP_MAIN_THREAD_ATTR(PSP_THREAD_ATTR_USER | PSP_THREAD_ATTR_VFPU);
 #define COL_GOOD   PM_COLOR(70, 214, 140)
 #define COL_WARN   PM_COLOR(255, 96, 96)
 
-enum { ST_HOME, ST_GAMES, ST_QUICK, ST_PLUGINS, ST_RECOVERY, ST_MSG };
+enum { ST_HOME, ST_GAMES, ST_QUICK, ST_PLUGINS, ST_RECOVERY, ST_MSG, ST_CYBER };
 
 static PmConfig cfg;
 static int state = ST_HOME;
 static int sel_tile, sel_game, sel_quick, sel_plugin, sel_recovery;
+static int cyber_freq = 350;   /* CYBER confirmation dialog */
 static char message[160];
 static int msg_ttl;
 static int msg_prev = ST_HOME;
@@ -86,17 +87,37 @@ static void show_msg(const char *m)
     }
 }
 
-/* ---------------- overclock ---------------- */
+/* ---------------- overclock ----------------
+ * Modes shown in the quick switches: ECO+ (266), BALANCE (333), CYBER (334..366).
+ * oc_exp_cpu >= 334 means CYBER (it was used by older versions too). */
+#define OC_CYBER_DEF 350
+
+static int oc_mode_of(const PmConfig *c)
+{
+    int exp = pm_cfg_get_int(c, "oc_exp_cpu", 0);
+    if (exp >= 334 && exp <= 366)
+        return 2;   /* CYBER */
+    return pm_cfg_get_int(c, "oc_cpu", 333) <= 266 ? 0 : 1;   /* ECO+ or BALANCE */
+}
+
+static int oc_freq_of(const PmConfig *c)
+{
+    int mode = oc_mode_of(c);
+    if (mode == 2)
+        return pm_cfg_get_int(c, "oc_exp_cpu", OC_CYBER_DEF);
+    int cpu = pm_cfg_get_int(c, "oc_cpu", 333);
+    if (mode == 0) {
+        if (cpu < 222 || cpu > 266)
+            cpu = 266;
+    } else if (cpu < 267 || cpu > 333) {
+        cpu = 333;
+    }
+    return cpu;
+}
+
 static void apply_oc(const PmConfig *c)
 {
-    int cpu = pm_cfg_get_int(c, "oc_cpu", 333);
-    int exp = pm_cfg_get_int(c, "oc_exp_cpu", 0);
-    int f = cpu;
-    if (exp >= 334 && exp <= 366)
-        f = exp;
-    if (f < 222) f = 222;
-    if (f > 366) f = 366;
-    scePowerSetClockFrequency(f, f / 2, f / 2);
+    pm_power_set_cpu(oc_freq_of(c));
 }
 
 /* Called once on every start. If the previous start was experimental and the
@@ -111,6 +132,7 @@ static void oc_boot_check(PmConfig *c, int *reset_needed)
         pm_cfg_set_int(c, "oc_boots", 0);
         pm_cfg_set_int(c, "oc_exp_cpu", 0);
         pm_cfg_set_int(c, "oc_cpu", 333);
+        pm_cfg_set_int(c, "oc_mode", 1);
         pm_cfg_save(c);
         *reset_needed = 1;
     } else {
@@ -366,6 +388,7 @@ static int launch_game(const Game *g)
     struct SceKernelLoadExecVSHParam param;
     memset(&param, 0, sizeof(param));
     param.size = sizeof(param);
+    int r;
     if (g->iso) {
         /* ARK mounts the ISO as a UMD image and starts its EBOOT.BIN */
         strcpy(s_argp, "disc0:/PSP_GAME/SYSDIR/EBOOT.BIN");
@@ -375,14 +398,17 @@ static int launch_game(const Game *g)
         sctrlSESetDiscType(PSP_UMD_TYPE_GAME);
         sctrlSESetBootConfFileIndex(3);          /* ISO driver */
         sctrlSESetUmdFile(s_path);
-        sctrlKernelLoadExecVSHWithApitype(0x123, s_path, &param);
+        r = sctrlKernelLoadExecVSHWithApitype(0x123, s_path, &param);
     } else {
         param.key = "game";
         param.argp = s_path;
         param.args = (unsigned int)strlen(s_path) + 1;
-        sctrlKernelLoadExecVSHWithApitype(0x141, s_path, &param);   /* homebrew */
+        r = sctrlKernelLoadExecVSHWithApitype(0x141, s_path, &param);   /* homebrew */
     }
-    show_msg(pm_t("Не удалось запустить.", "Launch failed."));
+    pm_log("launch.log", "launcher: game %s rc=0x%08X", s_path, (unsigned)r);
+    char em[120];
+    snprintf(em, sizeof(em), pm_t("НЕ УДАЛОСЬ ЗАПУСТИТЬ: %08X", "LAUNCH FAILED: %08X"), (unsigned)r);
+    show_msg(em);
     return -1;
 }
 
@@ -592,12 +618,13 @@ static void draw_games(void)
 
 static void draw_quick(void)
 {
-    int oc = pm_cfg_get_int(&cfg, "oc_cpu", 333);
+    int ocm = oc_mode_of(&cfg);
+    int ocf = oc_freq_of(&cfg);
     int br = pm_cfg_get_int(&cfg, "brightness", 60);
     int wifi = pm_cfg_get_int(&cfg, "wifi_on", 1);
     char v[4][32];
     snprintf(v[0], sizeof(v[0]), "%s", wifi ? pm_t("ВКЛ", "ON") : pm_t("ВЫКЛ", "OFF"));
-    snprintf(v[1], sizeof(v[1]), pm_t("%d МГц", "%d MHz"), oc);
+    snprintf(v[1], sizeof(v[1]), "%s %d", ocm == 0 ? "ECO+" : ocm == 1 ? "BALANCE" : "CYBER", ocf);
     snprintf(v[2], sizeof(v[2]), "%d%%", br);
     strcpy(v[3], pm_t("ОТКРЫТЬ", "OPEN"));
     const char *nm[4] = { "WI-FI", pm_t("РАЗГОН", "OVERCLOCK"), pm_t("ЯРКОСТЬ", "BRIGHTNESS"), pm_t("ПЛАГИНЫ", "PLUGINS") };
@@ -611,9 +638,24 @@ static void draw_quick(void)
             pm_gfx_text(x, ry + 4, ">", COL_ACCENT);
         }
         pm_gfx_text(x + 14, ry + 4, nm[i], COL_TEXT);
-        pm_gfx_text_right(x + w - 8, ry + 4, v[i], COL_ACCENT);
+        pm_gfx_text_right(x + w - 8, ry + 4, v[i], ocm == 2 && i == 1 ? COL_WARN : COL_ACCENT);
     }
     pm_gfx_text(x, y + 4 * h + 6, pm_t("ВЛЕВО/ВПРАВО - ИЗМЕНИТЬ  O - ЗАКРЫТЬ", "LEFT/RIGHT - CHANGE  O - CLOSE"), COL_DIM);
+}
+
+static void draw_cyber(void)
+{
+    char b[64];
+    pm_gfx_panel(60, 72, 360, 136, COL_PANEL, COL_WARN);
+    pm_gfx_text(76, 84, pm_t("РАЗГОН CYBER", "CYBER OVERCLOCK"), COL_WARN);
+    snprintf(b, sizeof(b), pm_t("ЧАСТОТА: %d МГц", "FREQUENCY: %d MHz"), cyber_freq);
+    pm_gfx_text(76, 102, b, COL_TEXT);
+    pm_gfx_text_wrap(76, 120, pm_t("ВЫШЕ 333 МГц: ВОЗМОЖНЫ СБОИ, ПЕРЕГРЕВ, БЫСТРЫЙ РАЗРЯД. ГАРАНТИЙ НЕТ.",
+                                   "ABOVE 333 MHz: FREEZES, OVERHEATING, BATTERY DRAIN ARE POSSIBLE. NO GUARANTEE."),
+                     COL_TEXT, 328, 14, 3);
+    pm_gfx_text(76, 164, pm_t("X - ВКЛЮЧИТЬ", "X - ENABLE"), COL_WARN);
+    pm_gfx_text_right(404, 164, pm_t("O - ОТМЕНА", "O - CANCEL"), COL_WARN);
+    pm_gfx_text(76, 182, pm_t("ВЛЕВО/ВПРАВО - ЧАСТОТА 334..366", "LEFT/RIGHT - FREQUENCY 334..366"), COL_DIM);
 }
 
 static void draw_plugin_list(void)
@@ -661,8 +703,8 @@ static void draw_recovery(void)
 
 static void draw_msg(void)
 {
-    pm_gfx_panel(60, 100, 360, 60, COL_PANEL, COL_ACCENT);
-    pm_gfx_text(72, 122, message, COL_TEXT);
+    pm_gfx_panel(50, 92, 380, 80, COL_PANEL, COL_ACCENT);
+    pm_gfx_text_wrap(62, 106, message, COL_TEXT, 356, 16, 4);
 }
 
 static void draw_ui(void)
@@ -676,6 +718,7 @@ static void draw_ui(void)
         else if (state == ST_PLUGINS) draw_plugin_list();
         else draw_home();
         if (state == ST_QUICK) draw_quick();
+        if (state == ST_CYBER) draw_cyber();
         if (state == ST_MSG) draw_msg();
         pm_shade_panel(&shade);
     }
@@ -690,11 +733,12 @@ static void reset_defaults(void)
     pm_cfg_set_int(&cfg, "wifi_on", 1);
     pm_cfg_set_int(&cfg, "oc_cpu", 333);
     pm_cfg_set_int(&cfg, "oc_exp_cpu", 0);
+    pm_cfg_set_int(&cfg, "oc_mode", 1);
+    pm_cfg_set_int(&cfg, "oc_cyber_cpu", OC_CYBER_DEF);
     pm_cfg_set_int(&cfg, "oc_pending", 0);
     pm_cfg_set_int(&cfg, "oc_boots", 0);
     pm_cfg_set_int(&cfg, "brightness", 60);
     pm_cfg_set_int(&cfg, "volume", 20);
-    pm_cfg_set_int(&cfg, "screen_mode", 0);
     pm_cfg_save(&cfg);
     pm_gfx_set_dim(60);
 }
@@ -715,13 +759,20 @@ static void quick_change(int dir)
         } else
             show_msg(pm_t("НЕ УДАЛОСЬ ЗАПИСАТЬ SETTINGS.TXT ARK.", "COULD NOT WRITE ARK SETTINGS.TXT."));
     } else if (sel_quick == 1) {
-        static const int sp[] = { 222, 266, 300, 333 };
-        int cur = pm_cfg_get_int(&cfg, "oc_cpu", 333), idx = 3;
-        for (int i = 0; i < 4; i++)
-            if (sp[i] == cur) idx = i;
-        idx = (idx + dir + 4) % 4;
-        pm_cfg_set_int(&cfg, "oc_cpu", sp[idx]);
+        int m = (oc_mode_of(&cfg) + dir + 3) % 3;
+        if (m == 2) {
+            /* CYBER is experimental: ask first and let the user pick 334..366 */
+            cyber_freq = pm_cfg_get_int(&cfg, "oc_cyber_cpu", OC_CYBER_DEF);
+            if (cyber_freq < 334) cyber_freq = 334;
+            if (cyber_freq > 366) cyber_freq = 366;
+            state = ST_CYBER;
+            return;
+        }
+        pm_cfg_set_int(&cfg, "oc_mode", m);
+        pm_cfg_set_int(&cfg, "oc_cpu", m == 0 ? 266 : 333);
         pm_cfg_set_int(&cfg, "oc_exp_cpu", 0);
+        pm_cfg_set_int(&cfg, "oc_pending", 0);
+        pm_cfg_set_int(&cfg, "oc_boots", 0);
         pm_cfg_save(&cfg);
         apply_oc(&cfg);
     } else if (sel_quick == 2) {
@@ -875,11 +926,45 @@ int main(int argc, char *argv[])
             if (in.pressed & PSP_CTRL_LEFT) quick_change(-1);
             if (in.pressed & PSP_CTRL_RIGHT) quick_change(1);
             if (in.pressed & PSP_CTRL_CROSS) {
-                if (sel_quick == 3) quick_change(1);
-                else state = ST_HOME;
+                if (sel_quick == 1) {
+                    cyber_freq = pm_cfg_get_int(&cfg, "oc_cyber_cpu", OC_CYBER_DEF);
+                    if (cyber_freq < 334) cyber_freq = 334;
+                    if (cyber_freq > 366) cyber_freq = 366;
+                    state = ST_CYBER;
+                } else if (sel_quick == 3) {
+                    quick_change(1);
+                } else {
+                    state = ST_HOME;
+                }
             }
             if (in.pressed & (PSP_CTRL_CIRCLE | PSP_CTRL_SELECT))
                 state = ST_HOME;
+        } else if (state == ST_CYBER) {
+            if (in.pressed & PSP_CTRL_LEFT) {
+                cyber_freq -= 2;
+                if (cyber_freq < 334) cyber_freq = 334;
+            }
+            if (in.pressed & PSP_CTRL_RIGHT) {
+                cyber_freq += 2;
+                if (cyber_freq > 366) cyber_freq = 366;
+            }
+            if (in.pressed & PSP_CTRL_CROSS) {
+                pm_cfg_set_int(&cfg, "oc_mode", 2);
+                pm_cfg_set_int(&cfg, "oc_cpu", 333);
+                pm_cfg_set_int(&cfg, "oc_exp_cpu", cyber_freq);
+                pm_cfg_set_int(&cfg, "oc_cyber_cpu", cyber_freq);
+                pm_cfg_set_int(&cfg, "oc_pending", 1);
+                pm_cfg_set_int(&cfg, "oc_boots", 0);
+                pm_cfg_save(&cfg);
+                apply_oc(&cfg);
+                char m[160];
+                snprintf(m, sizeof(m), pm_t("CYBER: %d МГц. ЕСЛИ 2 ЗАПУСКА ПОДРЯД НЕ УДАДУТСЯ, ВЕРНЁТСЯ 333 МГц.",
+                                             "CYBER: %d MHz. IF 2 STARTS IN A ROW FAIL, 333 MHz RETURNS."), cyber_freq);
+                state = ST_QUICK;
+                show_msg(m);
+            }
+            if (in.pressed & PSP_CTRL_CIRCLE)
+                state = ST_QUICK;
         } else if (state == ST_PLUGINS) {
             int count = 0;
             while (pm_plugins_get(count)) count++;

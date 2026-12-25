@@ -95,7 +95,7 @@ void pm_cfg_set(PmConfig *c, const char *key, const char *value)
     int n = 0;
     int done = 0;
     const char *p = c->data;
-    while (*p) {
+    while (*p && n < PM_CFG_SIZE - 8) {
         const char *line = p;
         while (*p && *p != '\n')
             p++;
@@ -103,10 +103,12 @@ void pm_cfg_set(PmConfig *c, const char *key, const char *value)
         const char *q = line;
         while (q < p && (*q == ' ' || *q == '\t'))
             q++;
-        if (!done && strncmp(q, key, klen) == 0 && q[klen] == '=') {
-            int w = snprintf(tmp + n, PM_CFG_SIZE - n, "%s=%s\n", key, value);
+        if (!done && (int)(p - q) > klen && strncmp(q, key, (size_t)klen) == 0 && q[klen] == '=') {
+            int w = snprintf(tmp + n, (size_t)(PM_CFG_SIZE - n), "%s=%s\n", key, value);
             if (w > 0)
                 n += w;
+            if (n > PM_CFG_SIZE - 1)
+                n = PM_CFG_SIZE - 1;
             done = 1;
         } else {
             if (n + llen + 2 >= PM_CFG_SIZE)
@@ -118,8 +120,8 @@ void pm_cfg_set(PmConfig *c, const char *key, const char *value)
         if (*p == '\n')
             p++;
     }
-    if (!done) {
-        int w = snprintf(tmp + n, PM_CFG_SIZE - n, "%s=%s\n", key, value);
+    if (!done && n < PM_CFG_SIZE - 8) {
+        int w = snprintf(tmp + n, (size_t)(PM_CFG_SIZE - n), "%s=%s\n", key, value);
         if (w > 0)
             n += w;
     }

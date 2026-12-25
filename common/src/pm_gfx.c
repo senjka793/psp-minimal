@@ -139,6 +139,60 @@ int pm_gfx_text_width(const char *s)
     return pm_gfx_text_width_scale(s, 1);
 }
 
+int pm_gfx_text_wrap(int x, int y, const char *s, unsigned int color,
+                     int max_w, int line_h, int max_lines)
+{
+    char line[192];
+    int lines = 0;
+    const char *p = s;
+    if (!s || max_w <= 0 || max_lines <= 0)
+        return 0;
+    while (*p && lines < max_lines) {
+        while (*p == ' ' || *p == '\t' || *p == '\r')
+            p++;
+        if (*p == '\n') {
+            p++;
+            continue;
+        }
+        int n = 0, w = 0;
+        int brk = 0;   /* byte offset just after the last space that fits */
+        const char *q = p;
+        while (*q && *q != '\n') {
+            const char *nq = q;
+            unsigned int cp = pm_utf8_next(&nq);
+            if (!cp)
+                break;
+            int gw = pm_font_width(cp);
+            int cw = gw ? gw + 1 : 3;
+            if (n > 0 && w + cw > max_w)
+                break;
+            if (n + (int)(nq - q) > (int)sizeof(line) - 1)
+                break;
+            memcpy(line + n, q, (size_t)(nq - q));
+            n += (int)(nq - q);
+            w += cw;
+            if (cp == ' ')
+                brk = n;
+            q = nq;
+        }
+        if (*q && *q != '\n' && brk > 0 && brk < n) {
+            /* a word does not fit: end the line after the last space */
+            q = p + brk;
+            n = brk;
+        }
+        int m = n;
+        while (m > 0 && (line[m - 1] == ' ' || line[m - 1] == '\t' || line[m - 1] == '\r'))
+            m--;
+        line[m] = 0;
+        pm_gfx_text(x, y + lines * line_h, line, color);
+        lines++;
+        p = q;
+        if (*p == '\n')
+            p++;
+    }
+    return lines;
+}
+
 void pm_gfx_text_scale(int x, int y, const char *s, unsigned int color, int scale)
 {
     const char *p = s;

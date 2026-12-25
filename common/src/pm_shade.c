@@ -1,6 +1,8 @@
 /* PSP Minimal - control shade (L button), shared by all apps.
  * Brightness (software dim), volume (saved value), battery, Wi-Fi status
- * (asks the Wi-Fi module when opened), memory card space and notices. */
+ * (asks the Wi-Fi module when opened), memory card space and notices.
+ * LEFT/RIGHT can be held: the value repeats while the key is down.
+ * The Wi-Fi switch is re-read every frame: moving it updates the shade. */
 #include <string.h>
 #include <stdio.h>
 #include <pspkernel.h>
@@ -16,6 +18,10 @@
 #define SH_DIM    PM_COLOR(120, 132, 146)
 #define SH_GOOD   PM_COLOR(70, 214, 140)
 #define SH_WARN   PM_COLOR(255, 96, 96)
+
+#define SH_HOLD_DELAY 400   /* ms before the value starts to repeat */
+#define SH_HOLD_STEP  80    /* ms between repeats */
+#define SH_WIFI_RETRY 8000  /* ms between checks while the shade stays open */
 
 static unsigned int shade_ms(void)
 {
@@ -63,13 +69,41 @@ void pm_shade_init(PmShade *s)
     memset(s, 0, sizeof(*s));
 }
 
+/* Rebuild the notice list: battery, Wi-Fi switch, WPA2 restart, free space, app text. */
+static void shade_fill_notices(PmShade *s)
+{
+    char b[80];
+    PmConfig cfg;
+    s->nnotices = 0;
+    s->none = 0;
+    pm_cfg_init(&cfg, PM_CONFIG_PATH);
+    pm_cfg_load(&cfg);
+    if (s->bat < 20 && !s->charging) {
+        snprintf(b, sizeof(b), pm_t("БАТАРЕЯ РАЗРЯЖЕНА: %d%%", "LOW BATTERY: %d%%"), s->bat);
+        notice_add(s, b);
+    }
+    if (!s->wifi_sw)
+        notice_add(s, pm_t("WI-FI: ПЕРЕКЛЮЧАТЕЛЬ ВЫКЛЮЧЕН", "WI-FI: SWITCH IS OFF"));
+    if (pm_cfg_get_int(&cfg, "wpa2_restart", 0))
+        notice_add(s, pm_t("WPA2: НУЖНА ПЕРЕЗАГРУЗКА PSP", "WPA2: RESTART THE PSP"));
+    if (s->mb_ok && s->mb < 32)
+        notice_add(s, pm_t("МАЛО МЕСТА НА КАРТЕ ПАМЯТИ", "LOW SPACE ON MEMORY STICK"));
+    if (s->msg[0])
+        notice_add(s, s->msg);
+    if (s->nnotices == 0) {
+        notice_add(s, pm_t("НОВЫХ УВЕДОМЛЕНИЙ НЕТ", "NO NEW NOTIFICATIONS"));
+        s->none = 1;
+    }
+}
+
 static void shade_open(PmShade *s, const char *msg)
 {
     PmConfig cfg;
-    char b[80];
     pm_shade_init(s);
     s->open = 1;
     s->t0 = shade_ms();
+    if (msg)
+        snprintf(s->msg, sizeof(s->msg), "%s", msg);
     pm_cfg_init(&cfg, PM_CONFIG_PATH);
     pm_cfg_load(&cfg);
     s->bright = pm_cfg_get_int(&cfg, "brightness", 60);
@@ -89,45 +123,75 @@ static void shade_open(PmShade *s, const char *msg)
         pm_net_wifi_check_start();
     s->mb = free_space_mb();
     s->mb_ok = s->mb >= 0;
-
-    if (s->bat < 20 && !s->charging) {
-        snprintf(b, sizeof(b), pm_t("БАТАРЕЯ РАЗРЯЖЕНА: %d%%", "LOW BATTERY: %d%%"), s->bat);
-        notice_add(s, b);
-    }
-    if (!s->wifi_sw)
-        notice_add(s, pm_t("WI-FI: ПЕРЕКЛЮЧАТЕЛЬ ВЫКЛЮЧЕН", "WI-FI: SWITCH IS OFF"));
-    if (pm_cfg_get_int(&cfg, "wpa2_restart", 0))
-        notice_add(s, pm_t("WPA2: НУЖНА ПЕРЕЗАГРУЗКА PSP", "WPA2: RESTART THE PSP"));
-    if (s->mb >= 0 && s->mb < 32)
-        notice_add(s, pm_t("МАЛО МЕСТА НА КАРТЕ ПАМЯТИ", "LOW SPACE ON MEMORY STICK"));
-    if (msg && msg[0])
-        notice_add(s, msg);
-    if (s->nnotices == 0) {
-        notice_add(s, pm_t("НОВЫХ УВЕДОМЛЕНИЙ НЕТ", "NO NEW NOTIFICATIONS"));
-        s->none = 1;
-    }
+    shade_fill_notices(s);
 }
 
+/* Change the selected value by dir (-1 or +1); the file is saved later. */
 static void shade_change(PmShade *s, int dir)
 {
-    PmConfig cfg;
-    pm_cfg_init(&cfg, PM_CONFIG_PATH);
-    pm_cfg_load(&cfg);
     if (s->sel == 0) {
         int b = s->bright + dir * 10;
         if (b < 20) b = 20;
         if (b > 100) b = 100;
+        if (b == s->bright)
+            return;
         s->bright = b;
-        pm_cfg_set_int(&cfg, "brightness", b);
-        pm_cfg_save(&cfg);
         pm_gfx_set_dim(b);
     } else {
         int v = s->vol + dir;
         if (v < 0) v = 0;
         if (v > 30) v = 30;
+        if (v == s->vol)
+            return;
         s->vol = v;
-        pm_cfg_set_int(&cfg, "volume", v);
-        pm_cfg_save(&cfg);
+    }
+    s->cfg_dirty = 1;
+    s->cfg_t = shade_ms();
+}
+
+static void shade_save(PmShade *s)
+{
+    if (!s->cfg_dirty)
+        return;
+    PmConfig cfg;
+    pm_cfg_init(&cfg, PM_CONFIG_PATH);
+    pm_cfg_load(&cfg);
+    pm_cfg_set_int(&cfg, "brightness", s->bright);
+    pm_cfg_set_int(&cfg, "volume", s->vol);
+    pm_cfg_save(&cfg);
+    s->cfg_dirty = 0;
+}
+
+/* Wi-Fi switch moved while the shade is open: restart or stop the check. */
+static void shade_wifi_refresh(PmShade *s, unsigned int now)
+{
+    int sw = sceWlanGetSwitchState() > 0;
+    if (sw != s->wifi_sw) {
+        s->wifi_sw = sw;
+        if (sw) {
+            s->wifi = PM_WIFI_CHECKING;
+            s->wifi_t0 = now;
+            pm_net_wifi_check_start();
+        } else {
+            s->wifi = PM_WIFI_OFF;
+        }
+        shade_fill_notices(s);
+        return;
+    }
+    if (s->wifi == PM_WIFI_CHECKING) {
+        s->wifi = pm_net_wifi_check_poll(now - s->wifi_t0);
+        if (s->wifi == PM_WIFI_OFF) {
+            s->wifi_sw = 0;
+            return;
+        }
+        if (s->wifi == PM_WIFI_FAILED)
+            s->wifi_retry = now + SH_WIFI_RETRY;
+    } else if (s->wifi == PM_WIFI_FAILED && s->wifi_sw) {
+        if ((int)(now - s->wifi_retry) >= 0) {
+            s->wifi = PM_WIFI_CHECKING;
+            s->wifi_t0 = now;
+            pm_net_wifi_check_start();
+        }
     }
 }
 
@@ -140,18 +204,46 @@ int pm_shade_input(PmShade *s, PmInput *in, const char *msg)
         }
         return 0;
     }
-    if (s->wifi == PM_WIFI_CHECKING)
-        s->wifi = pm_net_wifi_check_poll(shade_ms() - s->wifi_t0);
+    unsigned int now = shade_ms();
+    shade_wifi_refresh(s, now);
+
     if (in->pressed & (PSP_CTRL_LTRIGGER | PSP_CTRL_CIRCLE | PSP_CTRL_CROSS)) {
+        shade_save(s);
         s->open = 0;
+        s->hold_dir = 0;
         in->pressed = 0;
         in->released = 0;
         return 0;
     }
-    if (in->pressed & PSP_CTRL_UP) s->sel = 0;
-    if (in->pressed & PSP_CTRL_DOWN) s->sel = 1;
-    if (in->pressed & PSP_CTRL_LEFT) shade_change(s, -1);
-    if (in->pressed & PSP_CTRL_RIGHT) shade_change(s, 1);
+    if (in->pressed & PSP_CTRL_UP) {
+        s->sel = 0;
+        s->hold_dir = 0;
+    }
+    if (in->pressed & PSP_CTRL_DOWN) {
+        s->sel = 1;
+        s->hold_dir = 0;
+    }
+
+    /* LEFT/RIGHT (or the stick) change the value; hold to repeat */
+    unsigned int held = in->pad.Buttons;
+    int left = (held & PSP_CTRL_LEFT) != 0;
+    int right = (held & PSP_CTRL_RIGHT) != 0;
+    int dir = (left && !right) ? -1 : (right && !left) ? 1 : 0;
+    if (dir != 0) {
+        if (s->hold_dir != dir) {
+            s->hold_dir = dir;
+            shade_change(s, dir);
+            s->hold_next = now + SH_HOLD_DELAY;
+        } else if ((int)(now - s->hold_next) >= 0) {
+            shade_change(s, dir);
+            s->hold_next = now + SH_HOLD_STEP;
+        }
+    } else {
+        s->hold_dir = 0;
+    }
+    if (s->cfg_dirty && (int)(now - s->cfg_t) >= 300)
+        shade_save(s);
+
     in->pressed = 0;
     in->released = 0;
     return 1;

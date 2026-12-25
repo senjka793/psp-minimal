@@ -65,7 +65,7 @@ int pm_update_verify(const char *manifest_path, char digest_hex[65])
     static char manifest[2048];
     char version[32], file[96], size_s[24], sha[80], sig[80];
     char pkg[160];
-    unsigned char want[32], got[32], sigbin[32];
+    unsigned char want[32], sigbin[32];
     char h2[65];
     int n;
 

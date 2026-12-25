@@ -39,13 +39,15 @@ static char message[160];
 static int msg_color;
 static int state = ST_LIST;
 static int sel_act;
+static int confirm_yes;
 static int has_unzip;
 static char op_path[256];
 static int op_unzip;
 
 /* Startup trace: one line per step in ms0:/PSPMINIMAL/files.log. The file is
  * opened and closed on every line, so the last line stays on the card even if
- * the PSP reboots right after it. */
+ * the PSP reboots right after it. Do NOT write to the card while a folder is
+ * being read: only a few lines are written, before and after the scan. */
 static void log_msg(const char *fmt, ...)
 {
     char line[192];
@@ -90,34 +92,33 @@ static void join_path(const char *dir, const char *name, char *out, int out_size
         snprintf(out, out_size, "%s/%s", dir, name);
 }
 
+static SceIoDirent dir_ent;   /* static: no big buffer on the small main stack */
+
 static void load_dir(const char *path)
 {
-    log_msg("dir: open \"%s\"", path);
     nent = 0;
     sel = 0;
     top = 0;
+    dir_err = 0;
     SceUID d = sceIoDopen(path);
     if (d < 0) {
         dir_err = (int)d;
-        log_msg("dir: dopen failed (%d)", (int)d);
+        log_msg("dir: dopen failed (%d) \"%s\"", (int)d, path);
         return;
     }
-    dir_err = 0;
-    log_msg("dir: dopen ok");
-    SceIoDirent de;
-    while (nent < MAX_ENT && sceIoDread(d, &de) > 0) {
-        if (!strcmp(de.d_name, ".") || !strcmp(de.d_name, ".."))
+    while (nent < MAX_ENT) {
+        memset(&dir_ent, 0, sizeof(dir_ent));
+        if (sceIoDread(d, &dir_ent) <= 0)
+            break;
+        if (!strcmp(dir_ent.d_name, ".") || !strcmp(dir_ent.d_name, ".."))
             continue;
         Entry *e = &ent[nent++];
-        strncpy(e->name, de.d_name, sizeof(e->name) - 1);
+        strncpy(e->name, dir_ent.d_name, sizeof(e->name) - 1);
         e->name[sizeof(e->name) - 1] = 0;
-        e->is_dir = (de.d_stat.st_attr & FIO_SO_IFDIR) ? 1 : 0;
-        e->size = (long)de.d_stat.st_size;
-        log_msg("dir: entry %d \"%s\"%s", nent, e->name, e->is_dir ? "/" : "");
+        e->is_dir = (dir_ent.d_stat.st_attr & FIO_SO_IFDIR) ? 1 : 0;
+        e->size = (long)dir_ent.d_stat.st_size;
     }
-    log_msg("dir: list done, %d entries", nent);
     sceIoDclose(d);
-    log_msg("dir: closed");
     /* folders first, same order inside each group (no lseek on a folder) */
     int out = 0;
     for (int pass = 0; pass < 2; pass++) {
@@ -133,7 +134,6 @@ static void load_dir(const char *path)
             out++;
         }
     }
-    log_msg("dir: sorted, ready");
 }
 
 static int act_total(void)
@@ -163,13 +163,6 @@ static const char *act_en(int i)
 
 static void draw(void)
 {
-    static int frames;
-    static int last_state = -1, last_nent = -1;
-    int trace = (frames < 3 || state != last_state || nent != last_nent);
-    if (trace)
-        log_msg("draw: begin frame %d state=%d entries=%d", frames + 1, state, nent);
-    last_state = state;
-    last_nent = nent;
     pm_gfx_begin(COL_BG);
     if (state == ST_LIST) {
         pm_gfx_text(10, 12, cur, COL_ACCENT);
@@ -194,40 +187,34 @@ static void draw(void)
     } else if (state == ST_ACT) {
         pm_gfx_panel(60, 70, 360, 140, COL_PANEL2, COL_ACCENT);
         pm_gfx_text(72, 82, pm_t("ДЕЙСТВИЕ", "ACTION"), COL_ACCENT);
-        for (int i = 0; i < act_total(); i++) {
+        int n = act_total();
+        for (int i = 0; i < n; i++) {
             int y = 106 + i * 20;
-            if (i == sel_act)
+            int cancel = (i == n - 1);   /* the last item is always CANCEL */
+            if (i == sel_act) {
                 pm_gfx_rect(64, y - 4, 352, 19, COL_PANEL2);
-            pm_gfx_text(76, y, pm_t(act_ru(i), act_en(i)), i == sel_act ? COL_TEXT : COL_DIM);
+                pm_gfx_text(68, y, ">", COL_ACCENT);
+            }
+            pm_gfx_text(78, y, pm_t(act_ru(i), act_en(i)), cancel ? COL_WARN : (i == sel_act ? COL_TEXT : COL_DIM));
         }
     } else if (state == ST_CONFIRM) {
-        pm_gfx_panel(40, 96, 400, 80, COL_PANEL2, COL_WARN);
-        pm_gfx_text(56, 112, pm_t("УДАЛИТЬ БЕЗ ВОЗВРАТА?", "DELETE WITHOUT UNDO?"), COL_TEXT);
-        pm_gfx_text(56, 132, pm_basename(op_path), COL_DIM);
-        pm_gfx_text(150, 152, pm_t("НЕТ", "NO"), COL_GOOD);
-        pm_gfx_text(300, 152, pm_t("ДА", "YES"), COL_WARN);
+        pm_gfx_panel(40, 88, 400, 96, COL_PANEL2, COL_WARN);
+        pm_gfx_text(56, 100, pm_t("УДАЛИТЬ БЕЗ ВОЗВРАТА?", "DELETE WITHOUT UNDO?"), COL_TEXT);
+        pm_gfx_text(56, 118, pm_basename(op_path), COL_DIM);
+        if (confirm_yes)
+            pm_gfx_rect(292, 134, 80, 18, COL_PANEL2);
+        else
+            pm_gfx_rect(142, 134, 80, 18, COL_PANEL2);
+        pm_gfx_text(150, 139, confirm_yes ? "  НЕТ" : "> НЕТ", COL_WARN);
+        pm_gfx_text(300, 139, confirm_yes ? "> ДА" : "  ДА", COL_WARN);
         pm_gfx_text(56, 164, pm_t("ВЛЕВО/ВПРАВО - ВЫБОР   X - ОК   O - ОТМЕНА", "LEFT/RIGHT - CHOOSE   X - OK   O - CANCEL"), COL_DIM);
     } else {
         pm_gfx_panel(20, 84, 440, 104, COL_PANEL2, msg_color);
-        char tmp[160];
-        strncpy(tmp, message, sizeof(tmp) - 1);
-        tmp[sizeof(tmp) - 1] = 0;
-        int len = (int)strlen(tmp);
-        for (int i = 0; i < 3 && i * 48 < len; i++) {
-            char l[50];
-            strncpy(l, tmp + i * 48, 48);
-            l[48] = 0;
-            pm_gfx_text(32, 100 + i * 18, l, COL_TEXT);
-        }
-        pm_gfx_text(32, 168, pm_t("X - ЗАКРЫТЬ", "X - CLOSE"), COL_DIM);
+        pm_gfx_text_wrap(32, 98, message, COL_TEXT, 416, 16, 4);
+        pm_gfx_text(32, 164, pm_t("X - ЗАКРЫТЬ", "X - CLOSE"), COL_DIM);
     }
     pm_gfx_end();
-    if (trace)
-        log_msg("draw: end frame %d", frames + 1);
-    frames++;
 }
-
-static int confirm_yes;
 
 static void do_action(int a)
 {
@@ -330,7 +317,7 @@ int main(int argc, char *argv[])
     int mk = pm_mkdir(PM_ISO_DIR);
     log_msg("main: mkdir ISO -> %d", mk);
     load_dir(cur);
-    log_msg("main: first load_dir ok");
+    log_msg("main: first load_dir ok (%d entries, err=%d)", nent, dir_err);
     if (dir_err) {
         char em[64];
         snprintf(em, sizeof(em), pm_t("ОШИБКА ОТКРЫТИЯ ПАПКИ: %d", "FOLDER OPEN ERROR: %d"), dir_err);
